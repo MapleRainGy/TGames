@@ -1,22 +1,29 @@
 export const BOARD_SIZE = 8
 export const PIECES_PER_ROUND = 3
+export const BOMB_INTERVAL = PIECES_PER_ROUND * 3
+export type Bomb = 'normal' | 'star'
+export const BOMB_RADIUS = { normal: 1, star: 2 }
 
 export type Position = {
   row: number
   column: number
 }
 
-export type Cell = {
+export type PieceCell = Position & { bomb?: Bomb }
+
+type Tile = {
   color: string
   pieceId: string
-} | null
+  bomb?: Bomb
+}
 
+export type Cell = Tile | null
 export type Board = Cell[][]
 
 export type PieceDefinition = {
   id: string
   label: string
-  cells: Position[]
+  cells: PieceCell[]
   color: string
   stage: 1 | 2 | 3
 }
@@ -26,13 +33,35 @@ export type Piece = PieceDefinition & {
   rotation: number
 }
 
-export type PlacementResult = {
-  placedBoard: Board
-  clearedBoard: Board
-  clearedCells: Position[]
-  clearedLines: number
-  clearedRows: number
-  clearedColumns: number
+export type Hit = Position & Tile
+export type Explosion = Position & { bomb: Bomb }
+export type BlastWave = {
+  centers: Explosion[]
+  cells: Hit[]
+  points: number
+}
+
+export type ClearEffect = {
+  id: number
+  rows: number[]
+  columns: number[]
+  lineCells: Hit[]
+  waves: BlastWave[]
+  combo: number
+  linePoints: number
+}
+
+export type Game = {
+  board: Board
+  pieces: Piece[]
+  moves: number
+  score: number
+  lineScore: number
+  lines: number
+  combo: number
+  bestCombo: number
+  starReady: boolean
+  over: boolean
 }
 
 export const PIECES: PieceDefinition[] = [
@@ -56,38 +85,33 @@ export const PIECES: PieceDefinition[] = [
   ], color: '#ff6f91', stage: 3 },
 ]
 
-const cloneBoard = (board: Board): Board => board.map((row) => row.map((cell) => cell ? { ...cell } : null))
-
 export const createEmptyBoard = (): Board => Array.from(
   { length: BOARD_SIZE },
   () => Array<Cell>(BOARD_SIZE).fill(null),
 )
 
-const normalizeCells = (cells: Position[]): Position[] => {
+const normalizeCells = (cells: PieceCell[]): PieceCell[] => {
   const minRow = Math.min(...cells.map((cell) => cell.row))
   const minColumn = Math.min(...cells.map((cell) => cell.column))
   return cells
-    .map((cell) => ({ row: cell.row - minRow, column: cell.column - minColumn }))
+    .map((cell) => ({ ...cell, row: cell.row - minRow, column: cell.column - minColumn }))
     .sort((a, b) => a.row - b.row || a.column - b.column)
 }
 
-export const rotateCells = (cells: Position[], turns = 1): Position[] => {
+export const rotateCells = (cells: PieceCell[], turns = 1): PieceCell[] => {
   let rotated = cells.map((cell) => ({ ...cell }))
   const count = ((turns % 4) + 4) % 4
   for (let index = 0; index < count; index += 1) {
-    const maxRow = Math.max(...rotated.map((cell) => cell.row))
-    const maxColumn = Math.max(...rotated.map((cell) => cell.column))
-    const size = Math.max(maxRow, maxColumn) + 1
     rotated = rotated.map((cell) => ({
+      ...cell,
       row: cell.column,
-      column: size - 1 - cell.row,
+      column: -cell.row,
     }))
-    rotated = normalizeCells(rotated)
   }
   return normalizeCells(rotated)
 }
 
-export const getRotatedCells = (piece: Piece): Position[] => rotateCells(piece.cells, piece.rotation)
+export const getRotatedCells = (piece: Piece) => rotateCells(piece.cells, piece.rotation)
 
 export const getDifficultyStage = (score: number): 1 | 2 | 3 => {
   if (score < 500) return 1
@@ -109,26 +133,36 @@ const pickPiece = (pool: PieceDefinition[], random: () => number, singleUsed: bo
 }
 
 export const generatePieces = (
-  score: number,
+  lineScore: number,
+  moves: number,
+  starReady: boolean,
   random: () => number = Math.random,
-  roundId = `${Date.now()}-${Math.floor(random() * 1_000_000)}`,
 ): Piece[] => {
-  const stage = getDifficultyStage(score)
+  const stage = getDifficultyStage(lineScore)
   const pool = PIECES.filter((piece) => piece.stage <= stage)
   let singleUsed = false
-  return Array.from({ length: PIECES_PER_ROUND }, (_, index) => {
+  const pieces: Piece[] = Array.from({ length: PIECES_PER_ROUND }, (_, index) => {
     const definition = pickPiece(pool, random, singleUsed)
     if (definition.id === 'single') singleUsed = true
     return {
       ...definition,
-      instanceId: `${roundId}-${index}-${definition.id}`,
+      instanceId: `${moves}-${index}-${definition.id}`,
       rotation: 0,
     }
   })
+  if (moves % BOMB_INTERVAL === 0) {
+    const candidates = pieces.filter(piece => piece.cells.length > 1)
+    const piece = candidates[Math.floor(random() * candidates.length)]
+    const cellIndex = Math.floor(random() * piece.cells.length)
+    piece.cells = piece.cells.map((cell, i) => i === cellIndex
+      ? { ...cell, bomb: starReady ? 'star' : 'normal' }
+      : cell)
+  }
+  return pieces
 }
 
-export const getPieceCellsAt = (piece: Piece, position: Position): Position[] => getRotatedCells(piece)
-  .map((cell) => ({ row: position.row + cell.row, column: position.column + cell.column }))
+export const getPieceCellsAt = (piece: Piece, position: Position): PieceCell[] => getRotatedCells(piece)
+  .map((cell) => ({ ...cell, row: position.row + cell.row, column: position.column + cell.column }))
 
 export const canPlacePiece = (board: Board, piece: Piece, position: Position): boolean => getPieceCellsAt(piece, position)
   .every(({ row, column }) => (
@@ -136,9 +170,9 @@ export const canPlacePiece = (board: Board, piece: Piece, position: Position): b
   ))
 
 export const placePiece = (board: Board, piece: Piece, position: Position): Board => {
-  const nextBoard = cloneBoard(board)
+  const nextBoard = board.map(row => row.slice())
   for (const cell of getPieceCellsAt(piece, position)) {
-    nextBoard[cell.row][cell.column] = { color: piece.color, pieceId: piece.instanceId }
+    nextBoard[cell.row][cell.column] = { color: piece.color, pieceId: piece.instanceId, bomb: cell.bomb }
   }
   return nextBoard
 }
@@ -153,59 +187,99 @@ export const findCompletedLines = (board: Board) => {
   return { rows, columns }
 }
 
-export const clearCompletedLines = (
-  board: Board,
-  rows: number[],
-  columns: number[],
-): { board: Board; cells: Position[] } => {
-  const cleared = new Set<string>()
+export const calculateScore = (lines: number, combo: number): number => {
+  if (!lines) return 0
+  // Each additional line is worth 350, 450, 550, ... points.
+  const base = 200 + (lines - 1) * (350 + 50 * (lines - 2))
+  return base + Math.min(3, Math.max(0, combo - 1)) * 40
+}
+
+// Preview and drop share exactly the same resolution, including indirect explosions.
+export const resolvePlacement = (board: Board, piece: Piece, position: Position) => {
+  const clearedBoard = placePiece(board, piece, position)
+  const { rows, columns } = findCompletedLines(clearedBoard)
+  const lineCells: Hit[] = []
+  const waves: BlastWave[] = []
+  const blastArea = new Set<number>()
+  let pending: Explosion[] = []
+
+  // Removing on first contact also deduplicates intersections and overlapping bombs.
+  const hit = (row: number, column: number, cells: Hit[]) => {
+    const tile = clearedBoard[row][column]
+    if (!tile) return
+    clearedBoard[row][column] = null
+    cells.push({ row, column, ...tile })
+    if (tile.bomb) pending.push({ row, column, bomb: tile.bomb })
+  }
   for (const row of rows) {
-    for (let column = 0; column < BOARD_SIZE; column += 1) cleared.add(`${row}:${column}`)
+    for (let col = 0; col < BOARD_SIZE; col++) hit(row, col, lineCells)
   }
-  for (const column of columns) {
-    for (let row = 0; row < BOARD_SIZE; row += 1) cleared.add(`${row}:${column}`)
+  for (const col of columns) {
+    for (let row = 0; row < BOARD_SIZE; row++) hit(row, col, lineCells)
   }
-  const nextBoard = cloneBoard(board)
-  for (const key of cleared) {
-    const [row, column] = key.split(':').map(Number)
-    nextBoard[row][column] = null
+  while (pending.length) {
+    const centers = pending
+    pending = []
+    const cells: Hit[] = []
+    let points = 0
+    for (const center of centers) {
+      points += (center.bomb === 'star' ? 150 : 100) + Math.min(3, waves.length) * 25
+      const radius = BOMB_RADIUS[center.bomb]
+      for (let r = Math.max(0, center.row - radius); r <= Math.min(BOARD_SIZE - 1, center.row + radius); r++) {
+        for (let c = Math.max(0, center.column - radius); c <= Math.min(BOARD_SIZE - 1, center.column + radius); c++) {
+          blastArea.add(r * BOARD_SIZE + c)
+          hit(r, c, cells)
+        }
+      }
+    }
+    waves.push({ centers, cells, points })
   }
-  return {
-    board: nextBoard,
-    cells: Array.from(cleared, (key) => {
-      const [row, column] = key.split(':').map(Number)
-      return { row, column }
-    }),
-  }
-}
-
-export const resolvePlacement = (board: Board, piece: Piece, position: Position): PlacementResult => {
-  const placedBoard = placePiece(board, piece, position)
-  const { rows, columns } = findCompletedLines(placedBoard)
-  const cleared = clearCompletedLines(placedBoard, rows, columns)
-  return {
-    placedBoard,
-    clearedBoard: cleared.board,
-    clearedCells: cleared.cells,
-    clearedLines: rows.length + columns.length,
-    clearedRows: rows.length,
-    clearedColumns: columns.length,
-  }
-}
-
-export const calculateScore = (clearedCells: number, clearedLines: number, combo: number): number => {
-  if (clearedLines === 0) return 0
-  return clearedCells * 10 + clearedLines ** 2 * 50 + combo * 100
+  return { clearedBoard, rows, columns, lineCells, waves, blastArea }
 }
 
 export const canAnyPieceBePlaced = (board: Board, pieces: Piece[]): boolean => pieces.some((piece) => {
   for (let rotation = 0; rotation < 4; rotation += 1) {
-    const rotatedPiece = { ...piece, rotation }
+    const cells = rotateCells(piece.cells, rotation)
     for (let row = 0; row < BOARD_SIZE; row += 1) {
       for (let column = 0; column < BOARD_SIZE; column += 1) {
-        if (canPlacePiece(board, rotatedPiece, { row, column })) return true
+        if (cells.every(cell => board[row + cell.row]?.[column + cell.column] === null)) return true
       }
     }
   }
   return false
 })
+
+export const createGame = (random = Math.random): Game => ({
+  board: createEmptyBoard(),
+  pieces: generatePieces(0, 0, false, random),
+  moves: 0, score: 0, lineScore: 0, combo: 0, bestCombo: 0, lines: 0,
+  starReady: false, over: false,
+})
+
+export const playMove = (
+  game: Game, pieceId: string, position: Position, random = Math.random,
+): { next: Game; effect: ClearEffect | null } | null => {
+  const piece = game.pieces.find(candidate => candidate.instanceId === pieceId)
+  if (game.over || !piece || !canPlacePiece(game.board, piece, position)) return null
+
+  const { clearedBoard: board, rows, columns, lineCells, waves } = resolvePlacement(game.board, piece, position)
+  const count = rows.length + columns.length
+  const combo = count ? game.combo + 1 : 0
+  const linePoints = calculateScore(count, combo)
+  const lineScore = game.lineScore + linePoints
+  const score = game.score + linePoints + waves.reduce((sum, wave) => sum + wave.points, 0)
+  const moves = game.moves + 1
+  let pieces = game.pieces.filter(candidate => candidate !== piece)
+  let starReady = game.starReady || count >= 2
+  if (!pieces.length) {
+    pieces = generatePieces(lineScore, moves, starReady, random)
+    if (moves % BOMB_INTERVAL === 0) starReady = false
+  }
+  const next: Game = {
+    board, pieces, moves, score, lineScore, combo, starReady,
+    lines: game.lines + count, bestCombo: Math.max(game.bestCombo, combo),
+    over: !canAnyPieceBePlaced(board, pieces),
+  }
+  const effect = count ? { id: moves, rows, columns, lineCells, waves, combo, linePoints } : null
+  return { next, effect }
+}
