@@ -1,0 +1,18 @@
+node_modules/
+dist/
+*.tsbuildinfo
+*.log
+
+# Local configuration and release archives
+.env
+.env.*
+!.env.example
+*.local
+*.pem
+*.key
+lahai-blocks-dist-*.zip
+lahai-blocks-dist-*.tar.gz
+
+# Browser test page used only for local preview
+/tests/drag.html
+/tests/drag.js
