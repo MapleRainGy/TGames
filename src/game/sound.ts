@@ -1,5 +1,5 @@
 import type { ClearEffect } from './game'
-import { blastTime } from './feedback'
+import { blastTime, clearPitch } from './feedback.ts'
 
 // A short pitch envelope gives each hit a distinct attack. All sources stop
 // themselves, and disconnecting the shared output cancels queued blasts on mute.
@@ -77,12 +77,16 @@ export class GameSound {
     this.hit(0, 580, 920, .075, .13)
   }
 
-  place(effect: ClearEffect | null) {
+  place(effect: ClearEffect | null, record = false) {
     if (!this.output) return
     this.hit(0, 270, 90, .095, .28)
+    if (record) {
+      this.hit(.06, 1040, 1380, .12, .09)
+      this.hit(.16, 1510, 1960, .24, .085)
+    }
     if (!effect) return
     const level = Math.min(4, effect.rows.length + effect.columns.length)
-    const pitch = 630 + Math.min(5, effect.combo - 1) * 65
+    const pitch = clearPitch(effect.combo)
     this.hit(.035, pitch, pitch * 1.35, .19, .22)
     this.hit(.052, pitch * 2.05, pitch * 2.6, .12, .065)
     if (level >= 2) this.hit(.12, pitch * 1.35, pitch * 1.9, .25, .19)
@@ -91,8 +95,15 @@ export class GameSound {
       this.burst(.12, .21)
     }
     if (level >= 4) this.hit(.19, 1100, 2400, .34, .14)
+    if (effect.clearBonus) {
+      this.hit(.26, 460, 1360, .3, .17)
+      this.hit(.38, 1870, 2750, .33, .085)
+    }
+    // Limit concurrent low-frequency bursts without skipping the first or last impact.
+    const stride = Math.max(1, Math.ceil((effect.waves.length - 1) / 4))
     effect.waves.forEach((wave, index) => {
-      const at = blastTime(index) / 1000
+      if (index % stride && index !== effect.waves.length - 1) return
+      const at = blastTime(index, effect.waves.length) / 1000
       const star = wave.centers.some(center => center.bomb === 'star')
       const lift = Math.min(index, 5) * 60
       this.hit(at - .09, 410 + lift, 1050 + lift, .09, .11)

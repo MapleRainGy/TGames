@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { BOMB_RADIUS, type Bomb, type Board, type ClearEffect, type Hit, type Position } from './game/game'
-import { blastTime, effectDuration, lineLabel } from './game/feedback'
+import { blastTime, cheer, effectDuration } from './game/feedback'
 import './effects.css'
 
 export const bombName = (kind: Bomb) => kind === 'star' ? '星形炸弹' : '普通炸弹'
@@ -71,7 +71,7 @@ export function useClearEffects() {
     const bonus = effect.waves.reduce((sum, wave) => sum + wave.points, 0)
     if (bonus) setPendingPoints(current => current + bonus)
     effect.waves.forEach(({ points }, index) => {
-      schedule(blastTime(index), () => setPendingPoints(current => current - points))
+      schedule(blastTime(index, effect.waves.length), () => setPendingPoints(current => current - points))
     })
     schedule(effectDuration(effect), () => setEffects(current => current.filter(item => item !== effect)))
   }, [])
@@ -82,28 +82,32 @@ export const BoardEffects = memo(function BoardEffects({ effect, board }: {
   effect: ClearEffect
   board: Board
 }) {
-  const { rows, columns, lineCells, waves, combo, linePoints } = effect
-  const count = rows.length + columns.length
-  const tier = Math.min(4, count)
+  const { rows, columns, lineCells, waves, combo, linePoints, clearBonus } = effect
+  const { tier, label, chain, shake } = cheer(effect)
   const visible = (hit: Hit) => !hit.bomb && !board[hit.row][hit.column]
-  let detonated = 0
+  const blastPoints = waves.reduce((sum, wave) => sum + wave.points, 0)
   return (
-    <div className={`fx-board fx-tier-${tier}`} aria-hidden="true">
-      {tier >= 3 && <i className="fx-flare" />}
+    <div className={`fx-board fx-tier-${tier}${shake ? ' fx-impact' : ''}${clearBonus ? ' fx-perfect' : ''}`} aria-hidden="true">
+      {tier >= 2 && <i className="fx-flare" />}
       {rows.map(row => <i key={`r${row}`} className="fx-beam" style={{ gridRow: row + 1, gridColumn: '1/-1' }} />)}
       {columns.map(col => <i key={`c${col}`} className="fx-beam fx-beam-column" style={{ gridColumn: col + 1, gridRow: '1/-1' }} />)}
       {lineCells.filter(visible).map(hit => (
         <Shard key={`${hit.row}-${hit.column}`} hit={hit}
-          delay={(rows.includes(hit.row) ? hit.column : hit.row) * 19} />
+          delay={(rows.includes(hit.row) ? hit.column : hit.row) * 17} />
       ))}
-      <div className={`fx-points ${waves.length ? 'fx-with-blast' : ''}`}>
+      <div className="fx-points">
         {combo > 1 && <small>连击 ×{combo}</small>}
-        {count > 1 && <b>{lineLabel(rows.length, columns.length)}</b>}
+        <b>{label}</b>
         <strong>+{linePoints}</strong>
+        {(chain > 0 || clearBonus > 0) && (
+          <span className="fx-bonuses">
+            {chain > 0 && <span className="fx-blast-points">{chain > 1 ? `连爆 ×${chain}` : '引爆'} +{blastPoints}</span>}
+            {clearBonus > 0 && <span className="fx-clear-bonus">全清 +{clearBonus}</span>}
+          </span>
+        )}
       </div>
-      {waves.map(({ centers, cells, points }, index) => {
-        const delay = blastTime(index)
-        detonated += centers.length
+      {waves.map(({ centers, cells }, index) => {
+        const delay = blastTime(index, waves.length)
         return (
           <div className="fx-wave" key={index}>
             {centers.map(center => (
@@ -115,13 +119,8 @@ export const BoardEffects = memo(function BoardEffects({ effect, board }: {
               </i>
             ))}
             {cells.filter(visible).map(hit => (
-              <Shard key={`${hit.row}-${hit.column}`} hit={hit} delay={delay + 30} />
+              <Shard key={`${hit.row}-${hit.column}`} hit={hit} delay={delay + 16} />
             ))}
-            <div className={`fx-points fx-blast-points ${index < waves.length - 1 ? 'fx-intermediate' : ''}`}
-              style={{ animationDelay: `${delay}ms` }}>
-              <b>{detonated > 1 ? `连爆 ×${detonated}` : '引爆'}</b>
-              <strong>+{points}</strong>
-            </div>
           </div>
         )
       })}

@@ -12,7 +12,3 @@ dist/
 *.key
 lahai-blocks-dist-*.zip
 lahai-blocks-dist-*.tar.gz
-
-# Browser test page used only for local preview
-/tests/drag.html
-/tests/drag.js

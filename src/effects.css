@@ -39,35 +39,34 @@
 }
 
 .fx-beam {
-  align-self: center;
-  height: 4px;
+  align-self: stretch;
   background: linear-gradient(90deg, transparent, var(--accent) 16%, white 70%, transparent);
   box-shadow: 0 0 16px 3px var(--accent);
-  border-radius: 50%;
+  border-radius: 10px;
   transform-origin: left;
   z-index: 2;
-  animation: sweep-x .38s ease-out both;
+  animation: sweep-x .32s ease-out both;
 }
 
 .fx-beam-column {
   align-self: stretch;
-  justify-self: center;
-  height: auto;
-  width: 4px;
+  justify-self: stretch;
   background: linear-gradient(transparent, var(--accent) 16%, white 70%, transparent);
   transform-origin: top;
   animation-name: sweep-y;
 }
 
 @keyframes sweep-x {
-  0% { transform: scaleX(0); }
-  55% { transform: scaleX(1); opacity: 1; }
-  100% { transform: scaleY(0); opacity: 0; }
+  0% { transform: scale(1, .92); opacity: .8; }
+  22% { transform: scale(1, .32); opacity: 1; }
+  65% { transform: scale(1, .1); clip-path: inset(0 0 0 5%); }
+  100% { transform: scale(1, .02); clip-path: inset(0 0 0 100%); opacity: 0; }
 }
 @keyframes sweep-y {
-  0% { transform: scaleY(0); }
-  55% { transform: scaleY(1); opacity: 1; }
-  100% { transform: scaleX(0); opacity: 0; }
+  0% { transform: scale(.92, 1); opacity: .8; }
+  22% { transform: scale(.32, 1); opacity: 1; }
+  65% { transform: scale(.1, 1); clip-path: inset(5% 0 0); }
+  100% { transform: scale(.02, 1); clip-path: inset(100% 0 0); opacity: 0; }
 }
 
 .fx-shard {
@@ -102,7 +101,7 @@
   color: var(--accent);
   background: currentColor;
   box-shadow: 0 0 6px currentColor;
-  animation: scatter .44s calc(var(--delay) + 45ms) ease-out both;
+  animation: scatter .38s calc(var(--delay) + 36ms) ease-out both;
 }
 
 .fx-shard i:first-child { --angle: 36deg; }
@@ -126,7 +125,7 @@
 .fx-star { --accent: #ffdf70; }
 
 .fx-charge .bomb-icon {
-  animation: ignite .21s calc(var(--delay) - 175ms) ease-in both;
+  animation: ignite .18s calc(var(--delay) - 142ms) ease-in both;
 }
 
 @keyframes ignite {
@@ -168,7 +167,7 @@
   letter-spacing: -.03em;
   background: linear-gradient(100deg, transparent, #11112ee6 24% 76%, transparent);
   text-shadow: 0 2px 3px #171333, 0 0 13px var(--accent);
-  animation: points-rise .82s ease-out both;
+  animation: points-rise .7s ease-out both;
 }
 
 .fx-points b { color: var(--accent); }
@@ -185,10 +184,27 @@
   text-shadow: 0 1px 4px #15132b, 0 1px 8px #15132b;
 }
 
-.fx-tier-3 .fx-points, .fx-tier-4 .fx-points { font-size: clamp(20px, 6.1cqw, 38px); }
-.fx-with-blast { top: 42%; animation-duration: .68s; }
-.fx-blast-points { top: 58%; --accent: #ffcf83; animation-duration: .73s; }
-.fx-intermediate { animation-duration: .245s; }
+.fx-tier-2 .fx-points { font-size: clamp(19px, 6cqw, 36px); }
+.fx-tier-3 .fx-points { font-size: clamp(20px, 6.6cqw, 40px); }
+.fx-tier-4 .fx-points { font-size: clamp(21px, 7.1cqw, 44px); }
+.fx-board:has(.fx-bonuses) .fx-points { animation-duration: .82s; }
+.fx-bonuses {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  display: flex;
+  gap: .8em;
+  font-size: .62em;
+  font-style: normal;
+  color: #ffe079;
+  text-shadow: 0 2px 5px #160d45, 0 0 8px #1f1950;
+}
+.fx-bonuses span { animation: bonus-pop .22s .13s both; }
+.fx-clear-bonus { color: #fff4a5; font-weight: 900; }
+.fx-perfect .fx-flare { background: repeating-conic-gradient(#fff38d38 0deg 9deg, transparent 10deg 28deg); }
+@keyframes bonus-pop { from { opacity: 0; transform: scale(.6); } }
 
 @keyframes points-rise {
   0% { opacity: 0; transform: translate(-50%, -10%) scale(.68); }
@@ -197,26 +213,69 @@
   100% { opacity: 0; transform: translate(-50%, -100%); }
 }
 
+.place-points, .record-flash {
+  position: absolute;
+  top: 94%;
+  left: 50%;
+  z-index: 5;
+  margin: 0;
+  pointer-events: none;
+  white-space: nowrap;
+  font: 800 15px var(--numeric);
+  color: #fff1a7;
+  text-shadow: 0 2px 2px #301357, 0 0 5px #421186;
+  animation: gain .54s ease-out both;
+}
+.record-flash {
+  top: 65%;
+  padding: 3px 9px;
+  border-radius: 12px;
+  font-size: 12px;
+  text-shadow: none;
+  color: #54225b;
+  background: linear-gradient(#fff5b4, #ffca69);
+  box-shadow: 0 3px 12px #ffec7c77;
+  animation: record .82s both;
+}
+.hud-best.is-record strong { color: #fff1bd; }
+@keyframes gain {
+  0% { transform: translate(-45%, -10%) scale(.72); opacity: .5; }
+  25% { transform: translate(-25%, 10%) scale(1.1); opacity: 1; }
+  100% { transform: translate(0%, 72%); opacity: 0; }
+}
+@keyframes record {
+  0% { transform: translate(-50%, 50%) scale(.5); opacity: 0; }
+  16%, 78% { transform: translate(-50%, 65%) scale(1); opacity: 1; }
+  100% { transform: translate(-50%, 5%) scale(.95); opacity: 0; }
+}
 @media (prefers-reduced-motion: no-preference) {
-  .score-gain { animation: score-jump .26s ease-out; }
-  .fx-tier-3, .fx-tier-4 { animation: impact .21s ease-out; }
-  .board-grid:has(.board-cell-preview-valid) .fx-board { opacity: .42; }
+  .score-gain { animation: score-jump .25s ease-out; }
+  .board-cell > .tile-face { animation: land .23s ease-out; }
+  /* Only the painted faces move. Grid buttons remain stable for drag measurements. */
+  .board-grid:has(.fx-impact) .board-cell > .tile-face { animation: impact .19s ease-out; }
+  .fx-impact { animation: impact .19s ease-out; }
+  .board-grid:has(.board-cell-preview-valid) .fx-board { opacity: .34; }
 }
-
+@keyframes land {
+  0% { transform: scale(.8); filter: brightness(1.7); }
+  44% { transform: scale(1.058); filter: brightness(1.11); }
+  73% { transform: scale(.976); }
+  100% { transform: scale(1); }
+}
 @keyframes score-jump {
-  30% { transform: scale(1.13); filter: brightness(1.5) drop-shadow(0 0 5px #7fe4ff88); }
+  30% { transform: scale(1.12); filter: brightness(1.5) drop-shadow(0 0 5px #ffd46e99); }
 }
-
 @keyframes impact {
-  30% { transform: translateY(2px); }
-  60% { transform: translateY(-1px); }
+  25% { translate: -1px 2px; }
+  55% { translate: 1px -2px; }
+  78% { translate: 0 1px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .fx-shard, .fx-beam, .fx-charge, .fx-flare { display: none; }
   .fx-points { animation-name: quiet-points; transform: translate(-50%, -50%); }
   .fx-board .fx-points { animation-duration: .72s !important; }
-  .fx-board .fx-intermediate { animation-duration: .24s !important; }
+  .record-flash { animation-duration: .72s !important; }
 }
 
 @keyframes quiet-points {

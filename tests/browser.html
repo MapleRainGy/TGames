@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方块交互 · 多尺寸回归</title>
+<style>
+  body { margin: 16px; color: #241652; font: 14px/1.5 system-ui, sans-serif; }
+  h1 { font-size: 18px; }
+  iframe { border: 0; transform-origin: top left; pointer-events: none; }
+  .previews { display: flex; align-items: start; gap: 12px; }
+  .preview { flex: none; overflow: hidden; }
+  a { display: block; }
+  .failed { color: #b90030; }
+  .passed { color: #026438; }
+</style>
+<h1>方块交互回归</h1>
+<div id="results"></div>
+<div class="previews"></div>
+<script type="module">
+  // Each iframe runs the same gestures against an isolated in-memory save.
+  const sizes = [[1280, 720], [390, 844], [844, 390]]
+  const scale = Math.min(.44, (innerWidth - 64) / sizes.reduce((sum, [w]) => sum + w, 0))
+  for (const [width, height] of sizes) {
+    const result = document.createElement('p')
+    const name = width + ' × ' + height
+    result.textContent = name + ' 正在加载'
+    document.querySelector('#results').append(result)
+    const preview = document.createElement('div')
+    preview.className = 'preview'
+    preview.style.width = width * scale + 'px'
+    preview.style.height = height * scale + 'px'
+    document.querySelector('.previews').append(preview)
+    const frame = document.createElement('iframe')
+    frame.width = width
+    frame.height = height
+    frame.title = name
+    frame.style.transform = 'scale(' + scale + ')'
+    frame.addEventListener('load', () => {
+      const report = frame.contentDocument.querySelector('#report')
+      const refresh = () => {
+        const lines = report.textContent.trim().split('\n')
+        const last = lines.at(-1)
+        result.textContent = name + '  ' + lines.filter(line => line.startsWith('通过')).length + ' 项  ' + last
+        if (last === '全部通过' || last.startsWith('失败')) {
+          result.className = last === '全部通过' ? 'passed' : 'failed'
+          observer.disconnect()
+        }
+      }
+      const observer = new MutationObserver(refresh)
+      observer.observe(report, { childList: true })
+      refresh()
+    })
+    frame.src = './drag.html'
+    preview.append(frame)
+  }
+</script>
+</html>

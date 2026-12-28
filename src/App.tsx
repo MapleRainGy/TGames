@@ -5,6 +5,12 @@ import {
   BOARD_SIZE,
   BOMB_INTERVAL,
   PIECES,
+  PALETTE,
+  PIECES_PER_ROUND,
+  CLEAR_BONUS,
+  POINTS_PER_CELL,
+  COMBO_WINDOW,
+  comboMultiplier,
   type Board,
   type ClearEffect,
   type Game,
@@ -12,7 +18,7 @@ import {
   type Position,
   canPlacePiece,
   createGame,
-  getDifficultyStage,
+  getDifficulty,
   getPieceCellsAt,
   getRotatedCells,
   playMove,
@@ -29,6 +35,7 @@ type DragState = {
   pieceId: string
   pointerId: number
   mouse: boolean
+  touch: boolean
   rightHeld: boolean
   startX: number
   startY: number
@@ -65,39 +72,34 @@ type DragVisual = {
   valid: boolean
 }
 
-type DropTarget = {
-  position: Position
-  metrics: BoardMetrics
-}
-
-const DRAG_THRESHOLD = 5
+const DRAG_THRESHOLD = 3
 const BOARD_MAGNET = 18
-const STAGE_LABELS: Record<1 | 2 | 3, string> = {
-  1: '基础',
-  2: '进阶',
-  3: '高压',
-}
+const tileStyle = (color: string) => ({
+  '--tile-color': color,
+  '--tile-highlight': PALETTE[color],
+} as CSSProperties)
+
 const demoShape = PIECES.find(piece => piece.id === 't-4')!
 const DEMO_PIECE: Piece = {
   ...demoShape,
+  color: '#fccc68',
+  slot: 0,
   cells: demoShape.cells.map((cell, i) => i === 0 ? { ...cell, bomb: 'star' } : cell),
   instanceId: 'hero-demo-piece',
   rotation: 1,
 }
 const DEMO_ROWS = [
   '........',
-  '..CC....',
-  '.CCCC...',
-  '.CCCC...',
-  '....VVV.',
-  '...VVVV.',
-  'AA..VV..',
-  'AA......',
+  '..YY....',
+  '..YY..I.',
+  'TTT.R.I.',
+  '..T.RRII',
+  'RR..R.OO',
+  '.RR.V.OO',
+  'YYYYVVV.',
 ]
 const DEMO_COLORS: Record<string, string> = {
-  C: '#73ddff',
-  V: '#9b84ff',
-  A: '#ffb16e',
+  Y: '#fccc68', R: '#e93b75', T: '#44b6c0', O: '#ec642f', V: '#953ff1', I: '#5b69ee',
 }
 const DEMO_BOARD = DEMO_ROWS.flatMap((row) => Array.from(row, (cell) => DEMO_COLORS[cell] ?? null))
 
@@ -155,16 +157,7 @@ const measureBoard = (boardElement: HTMLDivElement | null): BoardMetrics | null 
   }
 }
 
-const getDropTarget = (
-  boardElement: HTMLDivElement | null,
-  clientX: number,
-  clientY: number,
-  piece: Piece,
-  measured?: BoardMetrics | null,
-): DropTarget | null => {
-  const metrics = measured ?? measureBoard(boardElement)
-  if (!metrics) return null
-
+const getDropTarget = (metrics: BoardMetrics, clientX: number, clientY: number, piece: Piece) => {
   const nearBoard = (
     clientX >= metrics.left - BOARD_MAGNET
     && clientX <= metrics.right + BOARD_MAGNET
@@ -175,10 +168,18 @@ const getDropTarget = (
 
   const column = clamp(Math.floor((clientX - metrics.originX) / metrics.stepX), 0, BOARD_SIZE - 1)
   const row = clamp(Math.floor((clientY - metrics.originY) / metrics.stepY), 0, BOARD_SIZE - 1)
-  return {
-    position: getDropPositionFromCell(piece, { row, column }),
-    metrics,
-  }
+  return getDropPositionFromCell(piece, { row, column })
+}
+
+function touchAnchor(y: number, rows: number, metrics: BoardMetrics) {
+  const lift = clamp(metrics.stepY * (rows / 2 + .6), 48, 100)
+  // In landscape the finger can reach the screen edge before the ghost reaches
+  // the bottom row. Taper the offset below row two only when space is tight.
+  const lastCenter = metrics.originY + (BOARD_SIZE - 1) * metrics.stepY + metrics.cellHeight / 2
+  const limit = window.innerHeight - 12
+  const shortage = Math.max(0, lastCenter + lift - limit)
+  const start = metrics.originY + 1.5 * metrics.stepY + lift
+  return y - lift + shortage * clamp((y - start) / Math.max(1, limit - start), 0, 1)
 }
 
 const getDragVisual = (
@@ -187,29 +188,32 @@ const getDragVisual = (
   clientY: number,
   board: Board,
   boardElement: HTMLDivElement | null,
+  touch: boolean,
 ): { position: Position | null; visual: DragVisual | null } => {
   const metrics = measureBoard(boardElement)
   if (!metrics) return { position: null, visual: null }
 
-  const target = getDropTarget(boardElement, clientX, clientY, piece, metrics)
-  if (target) {
+  const { rows, columns } = getPieceDimensions(piece)
+  // The visual, the highlighted footprint and pointer-up use this same anchor.
+  if (touch) clientY = touchAnchor(clientY, rows, metrics)
+  const position = getDropTarget(metrics, clientX, clientY, piece)
+  if (position) {
     return {
-      position: target.position,
+      position,
       visual: {
         pieceId: piece.instanceId,
-        x: target.metrics.originX + target.position.column * target.metrics.stepX,
-        y: target.metrics.originY + target.position.row * target.metrics.stepY,
-        cellWidth: target.metrics.cellWidth,
-        cellHeight: target.metrics.cellHeight,
-        gapX: target.metrics.gapX,
-        gapY: target.metrics.gapY,
+        x: metrics.originX + position.column * metrics.stepX,
+        y: metrics.originY + position.row * metrics.stepY,
+        cellWidth: metrics.cellWidth,
+        cellHeight: metrics.cellHeight,
+        gapX: metrics.gapX,
+        gapY: metrics.gapY,
         snapped: true,
-        valid: canPlacePiece(board, piece, target.position),
+        valid: canPlacePiece(board, piece, position),
       },
     }
   }
 
-  const { rows, columns } = getPieceDimensions(piece)
   const ghostWidth = columns * metrics.cellWidth + Math.max(0, columns - 1) * metrics.gapX
   const ghostHeight = rows * metrics.cellHeight + Math.max(0, rows - 1) * metrics.gapY
   return {
@@ -226,6 +230,20 @@ const getDragVisual = (
       valid: true,
     },
   }
+}
+
+function returnToSlot(drag: DragState, visual: DragVisual) {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const shape = drag.captureTarget.querySelector<HTMLElement>('.piece-shape')
+  if (!shape) return
+  const box = shape.getBoundingClientRect()
+  const size = shape.querySelector('.piece-shape-cell')!.getBoundingClientRect().width
+  const scale = visual.cellWidth / size
+  if (!Number.isFinite(scale)) return
+  shape.animate([
+    { transform: `translate(${visual.x - box.left}px, ${visual.y - box.top}px) scale(${scale})`, opacity: .9 },
+    { transform: 'translate(0,0) scale(1)', opacity: 1 },
+  ], { duration: 205, easing: 'cubic-bezier(.2,.76,.32,1)', composite: 'replace' })
 }
 
 function ArrowUpRightIcon() {
@@ -299,9 +317,12 @@ function PieceShape({ piece, className = '' }: { piece: Piece; className?: strin
     <span
       className={`piece-shape ${className}`}
       style={{
+        ...tileStyle(piece.color),
         gridTemplateColumns: `repeat(${columns}, var(--piece-cell-width))`,
         gridTemplateRows: `repeat(${rows}, var(--piece-cell-height))`,
       }}
+      data-rows={rows}
+      data-columns={columns}
     >
       {Array.from({ length: rows * columns }, (_, index) => {
         const filled = filledCells.get(index)
@@ -309,9 +330,8 @@ function PieceShape({ piece, className = '' }: { piece: Piece; className?: strin
           <span
             key={index}
             className={`piece-shape-cell ${filled ? 'piece-shape-cell-filled' : ''}`}
-            style={filled ? { '--tile-color': piece.color } as CSSProperties : undefined}
           >
-            {filled?.bomb && <BombIcon kind={filled.bomb} />}
+            {filled && <span className="tile-face">{filled.bomb && <BombIcon kind={filled.bomb} />}</span>}
           </span>
         )
       })}
@@ -369,7 +389,7 @@ function GameBoard({
                 cell ? 'board-cell-filled' : '',
                 isPreview && previewValid ? 'board-cell-preview-valid' : '',
                 isPreview && !previewValid ? 'board-cell-preview-invalid' : '',
-                !isPreview && willClear ? 'board-cell-line-preview' : '',
+                willClear ? 'board-cell-line-preview' : '',
                 inBlast ? 'board-cell-blast-preview' : '',
                 inBlast && cell?.bomb ? 'board-cell-armed' : '',
               ].filter(Boolean).join(' ')}
@@ -379,9 +399,9 @@ function GameBoard({
               data-cell-index={rowIndex * BOARD_SIZE + columnIndex}
               aria-label={`${rowIndex + 1}行${columnIndex + 1}列，${cell?.bomb ? bombName(cell.bomb) : cell ? '已有方块' : '空位'}`}
               onClick={() => onCellClick({ row: rowIndex, column: columnIndex })}
-              style={cell ? { '--tile-color': cell.color } as CSSProperties : undefined}
+              style={cell ? tileStyle(cell.color) : undefined}
             >
-              {cell?.bomb && <BombIcon kind={cell.bomb} />}
+              {cell && <span className="tile-face">{cell.bomb && <BombIcon kind={cell.bomb} />}</span>}
             </button>
           )
         }))}
@@ -396,7 +416,7 @@ function GameBoard({
         </div>
       )}
       <span className="sr-only" role="status">
-        {lastEffect && `${lineLabel(lastEffect.rows.length, lastEffect.columns.length)}，获得${lastEffect.linePoints}分${lastEffect.waves.map(wave => `，引爆${wave.centers.length}颗，加${wave.points}分`).join('')}`}
+        {lastEffect && `${lineLabel(lastEffect.rows.length, lastEffect.columns.length)}，获得${lastEffect.linePoints + lastEffect.clearBonus}分${lastEffect.waves.map(wave => `，引爆${wave.centers.length}颗，加${wave.points}分`).join('')}`}
       </span>
     </div>
   )
@@ -470,7 +490,7 @@ function DragGhost({ piece, visual }: { piece: Piece; visual: DragVisual }) {
 function StartScreen({ highScore, onStart }: { highScore: number; onStart: () => void }) {
   return (
     <main className="screen start-screen">
-      <div className="cosmic-grid" aria-hidden="true" />
+      <div className="geometric-grid" aria-hidden="true" />
       <div className="aurora aurora-a" aria-hidden="true" />
       <div className="aurora aurora-b" aria-hidden="true" />
 
@@ -489,7 +509,7 @@ function StartScreen({ highScore, onStart }: { highScore: number; onStart: () =>
             <span>8 × 8 棋盘</span>
             <span>行列消除</span>
             <span>连锁爆炸</span>
-            <span>本地最高分</span>
+            <span>全清 +{formatScore(CLEAR_BONUS)}</span>
           </div>
 
           <div className="hero-actions">
@@ -504,7 +524,7 @@ function StartScreen({ highScore, onStart }: { highScore: number; onStart: () =>
             </div>
           </div>
 
-          <p className="hero-footnote">填满行列即可引爆炸弹。一次消除两条线以上，下一颗升级为星形炸弹。</p>
+          <p className="hero-footnote">每格 +{POINTS_PER_CELL} 分，三步内再消可连击。一次消除两线及以上，下一颗炸弹升级为星形。</p>
         </div>
 
         <div className="hero-art" aria-hidden="true">
@@ -517,9 +537,9 @@ function StartScreen({ highScore, onStart }: { highScore: number; onStart: () =>
                 <span
                   key={index}
                   className={color ? 'demo-cell demo-cell-filled' : 'demo-cell'}
-                  style={color ? { '--tile-color': color } as CSSProperties : undefined}
+                  style={color ? tileStyle(color) : undefined}
                 >
-                  {(index === 18 || index === 37) && <BombIcon kind="normal" />}
+                  {color && <span className="tile-face">{(index === 18 || index === 37) && <BombIcon kind="normal" />}</span>}
                 </span>
               ))}
             </div>
@@ -558,7 +578,7 @@ function GameOverScreen({
 }) {
   return (
     <main className="screen result-screen">
-      <div className="cosmic-grid" aria-hidden="true" />
+      <div className="geometric-grid" aria-hidden="true" />
       <div className="aurora aurora-a" aria-hidden="true" />
       <div className="aurora aurora-b" aria-hidden="true" />
 
@@ -592,6 +612,60 @@ function GameOverScreen({
         </div>
       </section>
     </main>
+  )
+}
+
+function ScoreHud({ game, target, best }: { game: Game; target: number; best: number }) {
+  const [shown, setShown] = useState(target)
+  const current = useRef(target)
+  useEffect(() => {
+    const from = current.current
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (target <= from || reduced) {
+      current.current = target
+      setShown(target)
+      return
+    }
+    const start = performance.now()
+    const duration = Math.min(330, 130 + Math.sqrt(target - from) * 4)
+    let frame: number
+    const tick = (time: number) => {
+      const t = clamp((time - start) / duration, 0, 1)
+      current.current = from + Math.round((target - from) * (1 - (1 - t) ** 3))
+      setShown(current.current)
+      if (t < 1) frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [target])
+  const record = game.score > best
+  const { combo, comboMisses } = game
+  return (
+    <div className="hud" aria-label="对局信息">
+      <div className="hud-item hud-item-primary">
+        <span>分数</span>
+        <strong key={game.moves} className={game.moves ? 'score-gain' : undefined}>{formatScore(shown)}</strong>
+        {game.moves > 0 && <b key={`gain-${game.moves}`} className="place-points">+{game.placementPoints}</b>}
+      </div>
+      <div className={`hud-item hud-best${record ? ' is-record' : ''}`}>
+        <span>最高分</span>
+        <strong>{formatScore(Math.max(best, shown))}</strong>
+        {record && <b className="record-flash" role="status">新纪录</b>}
+      </div>
+      <div className="hud-item hud-combo" title={combo ? `消线奖励 ×${comboMultiplier(combo).toFixed(1)}，再过 ${COMBO_WINDOW - comboMisses} 步断连` : '三步内再次消线即可连击'}>
+        <span>连击</span>
+        <strong>{combo ? `×${combo}` : '—'}</strong>
+        {combo > 0 && (
+          <div className="combo-window" aria-label={`剩 ${COMBO_WINDOW - comboMisses} 步可续连击`}>
+            {Array.from({ length: COMBO_WINDOW }, (_, i) => <i key={i} className={i < COMBO_WINDOW - comboMisses ? 'lit' : ''} />)}
+          </div>
+        )}
+      </div>
+      <div className="hud-item">
+        <span>消除</span>
+        <strong>{game.lines}</strong>
+      </div>
+    </div>
   )
 }
 
@@ -630,39 +704,23 @@ function PlayingScreen({
   onRestart: () => void
   onToggleSound: () => void
 }) {
-  const { board, pieces, combo, lines, lineScore, moves, starReady } = game
+  const { board, pieces, lineScore, moves, starReady } = game
   const selectedPiece = pieces.find((piece) => piece.instanceId === selectedPieceId) ?? null
   const draggingPiece = dragVisual ? pieces.find((piece) => piece.instanceId === dragVisual.pieceId) ?? null : null
   const draggingPieceId = dragVisual?.pieceId ?? null
-  const stage = getDifficultyStage(lineScore)
+  const { stage, label, fraction, round } = getDifficulty(moves, lineScore)
+  const progress = Math.round((stage + fraction) * 25)
   const untilBomb = BOMB_INTERVAL - moves % BOMB_INTERVAL
 
   return (
     <main className="screen game-screen">
-      <div className="cosmic-grid" aria-hidden="true" />
+      <div className="geometric-grid" aria-hidden="true" />
       <div className="aurora aurora-a" aria-hidden="true" />
       <div className="aurora aurora-b" aria-hidden="true" />
 
       <header className="game-topbar">
         <Brand />
-        <div className="hud" aria-label="对局信息">
-          <div className="hud-item hud-item-primary">
-            <span>分数</span>
-            <strong key={displayScore} className={displayScore ? 'score-gain' : undefined}>{formatScore(displayScore)}</strong>
-          </div>
-          <div className="hud-item">
-            <span>最高分</span>
-            <strong>{formatScore(highScore)}</strong>
-          </div>
-          <div className="hud-item">
-            <span>连击</span>
-            <strong>{combo > 0 ? `×${combo}` : '—'}</strong>
-          </div>
-          <div className="hud-item">
-            <span>消除</span>
-            <strong>{lines}</strong>
-          </div>
-        </div>
+        <ScoreHud game={game} target={displayScore} best={highScore} />
         <div className="header-actions">
           <button
             className={`icon-button ${soundEnabled ? 'icon-button-active' : ''}`}
@@ -705,30 +763,31 @@ function PlayingScreen({
                 <span>填满整行或整列消除</span>
               </li>
               <li><BombIcon kind="normal" /><span>消线引爆周围 3×3 格，可连锁引爆</span></li>
-              <li><BombIcon kind="star" /><span>一次消除两线及以上，下一颗升级至 5×5</span></li>
+              <li><BombIcon kind="star" /><span>双消升级下一颗炸弹至 5×5</span></li>
+              <li><span className="guide-plus">+</span><span>每格 {POINTS_PER_CELL} 分，三步内再消可连击。全清再奖 {formatScore(CLEAR_BONUS)} 分</span></li>
             </ul>
           </div>
 
           <div className="panel-card stage-card">
             <div className="stage-card-head">
-              <span className="panel-label">难度阶段</span>
-              <b>0{stage} / 03</b>
+              <span className="panel-label">难度进度</span>
+              <b>{progress}%</b>
             </div>
-            <div className="stage-track" aria-hidden="true">
-              {[1, 2, 3].map((level) => <span key={level} className={level <= stage ? 'stage-segment-active' : ''} />)}
+            <div className="stage-track" role="progressbar" aria-label="难度进度" aria-valuenow={progress}>
+              <span style={{ width: `${progress}%` }} />
             </div>
-            <p>消线分 {formatScore(lineScore)}{stage < 3 ? ` / ${stage === 1 ? '500' : '1,500'}` : ' · 最高阶段'}</p>
+            <p>第 {round} 回合 · 消线分 {formatScore(lineScore)}</p>
           </div>
         </aside>
 
         <div className="board-column">
           <div className="board-head">
             <div>
-              <span className="panel-label">拉海洛方块</span>
-              <strong>困难 · 无尽</strong>
+              <span className="panel-label">困难 · 无尽</span>
+              <strong>第 {round} 回合</strong>
             </div>
             <div className="board-tags">
-              <span className="stage-pill">阶段 {stage} · {STAGE_LABELS[stage]}</span>
+              <span className="stage-pill">{label} · {stage + 1}/4</span>
               <span className={`bomb-pill ${starReady ? 'bomb-pill-ready' : ''}`} title="双消升级下一颗炸弹">
                 <BombIcon kind={starReady ? 'star' : 'normal'} />
                 再放 {untilBomb} 块 · {starReady ? '星形' : '炸弹'}
@@ -758,12 +817,14 @@ function PlayingScreen({
               <span className="panel-label">待选方块</span>
               <strong>拖动或点击选择</strong>
             </div>
-            <span className="dock-count">{pieces.length}<small>/3</small></span>
+            <span className="dock-count">{pieces.length}<small>/{PIECES_PER_ROUND}</small></span>
           </div>
 
           <div className="dock-list">
-            {pieces.map((piece, index) => (
-              <PieceCard
+            {Array.from({ length: PIECES_PER_ROUND }, (_, index) => {
+              const piece = pieces.find(candidate => candidate.slot === index)
+              if (!piece) return <div className="piece-slot" key={index} aria-hidden="true"><i /></div>
+              return <PieceCard
                 key={piece.instanceId}
                 piece={piece}
                 index={index}
@@ -773,7 +834,7 @@ function PlayingScreen({
                 onLostPointerCapture={onPieceLostPointerCapture}
                 onClick={() => onPieceClick(piece)}
               />
-            ))}
+            })}
           </div>
 
           <div className="dock-note"><span className="dock-note-dot" />
@@ -783,7 +844,7 @@ function PlayingScreen({
       </section>
 
       <footer className="game-footer">
-        <span>蓝色预览消除行列，金色预览爆炸范围</span>
+        <span>青色预览消除行列，金色预览爆炸范围</span>
         <span>最高分仅保存在当前浏览器</span>
       </footer>
 
@@ -844,7 +905,8 @@ function App() {
 
   const resolvePlacedPiece = useCallback((piece: Piece, position: Position) => {
     if (screen !== 'playing') return
-    const move = playMove(gameRef.current, piece.instanceId, position)
+    const previous = gameRef.current
+    const move = playMove(previous, piece.instanceId, position)
     if (!move) return
     const { next, effect } = move
     commit(next)
@@ -854,7 +916,7 @@ function App() {
     setPreviewPosition(null)
     setDragVisual(null)
     if (effect) showEffect(effect)
-    if (effect || next.over) {
+    if (next.score > roundStartHighScore || effect || next.over) {
       updateSaveData(current => ({
         ...current,
         highScore: Math.max(current.highScore, next.score),
@@ -862,8 +924,8 @@ function App() {
         totalLines: current.totalLines + (next.over ? next.lines : 0),
       }))
     }
-    sound.place(effect)
-  }, [commit, screen, showEffect, sound, updateSaveData])
+    sound.place(effect, previous.score <= roundStartHighScore && next.score > roundStartHighScore)
+  }, [commit, roundStartHighScore, screen, showEffect, sound, updateSaveData])
 
   useEffect(() => {
     if (screen === 'playing' && game.over && !effects.length) setScreen('game-over')
@@ -892,6 +954,7 @@ function App() {
         drag.lastY,
         gameRef.current.board,
         boardRef.current,
+        drag.touch,
       )
       setPreviewPosition(position)
       setDragVisual(visual)
@@ -914,6 +977,7 @@ function App() {
     if (dragRef.current || gameRef.current.over) return
     if (event.button !== 0) return
     event.preventDefault()
+    event.currentTarget.querySelector('.piece-shape')?.getAnimations().forEach(a => a.cancel())
     try {
       event.currentTarget.setPointerCapture(event.pointerId)
     } catch {
@@ -927,6 +991,7 @@ function App() {
       pieceId: piece.instanceId,
       pointerId: event.pointerId,
       mouse: event.pointerType === 'mouse',
+      touch: event.pointerType === 'touch',
       rightHeld: false,
       startX: event.clientX,
       startY: event.clientY,
@@ -976,8 +1041,9 @@ function App() {
       suppressClickRef.current = true
       const piece = gameRef.current.pieces.find((candidate) => candidate.instanceId === drag.pieceId)
       if (!piece) return
-      const target = getDropTarget(boardRef.current, event.clientX, event.clientY, piece)
-      if (target) resolvePlacedPiece(piece, target.position)
+      const { position, visual } = getDragVisual(piece, event.clientX, event.clientY, gameRef.current.board, boardRef.current, drag.touch)
+      if (position && visual?.valid) resolvePlacedPiece(piece, position)
+      else if (visual) returnToSlot(drag, visual)
     }
 
     const handleClick = (event: MouseEvent) => {
@@ -1039,7 +1105,7 @@ function App() {
       }
       const piece = gameRef.current.pieces.find((candidate) => candidate.instanceId === drag.pieceId)
       if (!piece) return
-      const { position, visual } = getDragVisual(piece, drag.lastX, drag.lastY, gameRef.current.board, boardRef.current)
+      const { position, visual } = getDragVisual(piece, drag.lastX, drag.lastY, gameRef.current.board, boardRef.current, drag.touch)
       setPreviewPosition(current => current?.row === position?.row && current?.column === position?.column ? current : position)
       setDragVisual(visual)
     }
@@ -1143,7 +1209,7 @@ function App() {
       previewPosition={previewPosition}
       effects={effects}
       displayScore={displayScore}
-      highScore={Math.max(roundStartHighScore, displayScore)}
+      highScore={roundStartHighScore}
       soundEnabled={saveData.soundEnabled}
       boardRef={boardRef}
       dragVisual={dragVisual}

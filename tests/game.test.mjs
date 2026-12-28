@@ -2,19 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   PIECES, calculateScore, canAnyPieceBePlaced, createEmptyBoard, createGame,
-  generatePieces, getDifficultyStage, getRotatedCells, playMove, resolvePlacement,
+  generatePieces, getDifficulty, getRotatedCells, playMove, resolvePlacement,
+  CLEAR_BONUS, POINTS_PER_CELL, PALETTE,
 } from '../src/game/game.ts'
 
-const piece = id => ({ ...PIECES.find(p => p.id === id), instanceId: id, rotation: 0 })
+const piece = id => ({ ...PIECES.find(p => p.id === id), instanceId: id, rotation: 0, slot: 0, color: Object.keys(PALETTE)[0] })
 const tile = bomb => ({ color: '#aaa', pieceId: 'old', bomb })
 const bombs = pieces => pieces.flatMap(p => p.cells.map(c => c.bomb).filter(Boolean))
-const domino = () => .2
+const domino = () => .04
 const at = (row, column) => ({ row, column })
 
 test('首组与之后每九块一颗，避开单格，不改变模板和下组', () => {
   for (const value of [0, .2, .5, .99]) {
     for (let moves = 0; moves <= 36; moves += 3) {
-      const pieces = generatePieces(1800, moves, false, () => value)
+      const pieces = generatePieces(createEmptyBoard(), 1800, moves, false, () => value)
       assert.equal(pieces.length, 3)
       assert.deepEqual(bombs(pieces), moves % 9 ? [] : ['normal'])
       const singles = pieces.filter(p => p.id === 'single')
@@ -40,7 +41,7 @@ test('不消线时只埋弹，不扣多块或重复落子', () => {
   assert.equal(next.board[0][0].bomb, 'normal')
   assert.equal(game.board[0][0], null)
   assert.equal(effect, null)
-  assert.equal(next.score, 0)
+  assert.equal(next.score, POINTS_PER_CELL * 2)
   assert.equal(playMove(next, id, at(2, 0)), null)
   assert.equal(playMove(next, next.pieces[0].instanceId, at(0, 1)), null)
   assert.equal(playMove(next, next.pieces[0].instanceId, at(1, 7)), null)
@@ -66,10 +67,9 @@ test('单行触发 3×3、斜邻 5×5、再诱爆，按波去重，预览与落�
   assert.equal(preview.blastArea.has(5 * 8 + 5), true)
   assert.equal(preview.blastArea.has(6 * 8 + 5), false)
   assert.equal(next.board.flat().filter(Boolean).length, 1)
-  assert.equal(next.score, 725)
+  assert.equal(next.score, 735)
   assert.equal(next.lineScore, 200)
-  assert.equal(getDifficultyStage(next.lineScore), 1)
-  assert.ok(next.pieces.every(p => p.stage === 1))
+  assert.equal(getDifficulty(next.moves, next.lineScore).stage, 0)
   assert.equal(next.combo, 1)
   assert.equal(next.starReady, false)
   assert.equal(b[4][4].bomb, 'normal')
@@ -101,26 +101,74 @@ test('交叉双消只清 15 格，结算一次，待升级保留至下一颗且�
   assert.equal(effect.waves[0].centers.length, 1)
   assert.equal(next.lines, 2)
   assert.equal(next.lineScore, 550)
-  assert.equal(next.score, 650)
+  assert.equal(next.score, 660 + CLEAR_BONUS)
+  assert.equal(effect.clearBonus, 1200)
   assert.equal(next.starReady, true)
   assert.deepEqual(bombs(next.pieces), [])
   const last = { ...next, moves: 8, pieces: [piece('single')] }
   const { next: upgraded } = playMove(last, 'single', at(0, 0), domino)
   assert.deepEqual(bombs(upgraded.pieces), ['star'])
   assert.equal(upgraded.starReady, false)
-  assert.equal(upgraded.combo, 0)
+  assert.equal(upgraded.combo, 1)
+  assert.equal(upgraded.comboMisses, 1)
   assert.equal(upgraded.bestCombo, 1)
-  assert.equal(upgraded.score, 650)
+  assert.equal(upgraded.score, 670 + CLEAR_BONUS)
   assert.deepEqual(bombs(playMove({ ...game, moves: 8, pieces: [block] }, 'single', at(0, 0), domino).next.pieces), ['star'])
 })
 
-test('多线奖励、连续加分上限和难度分界', () => {
+test('多线奖励和连击倍率最高三倍，落子分与全清分独立', () => {
   assert.deepEqual([0, 1, 2, 3, 4].map(n => calculateScore(n, 1)), [0, 200, 550, 1000, 1550])
-  assert.deepEqual([1, 2, 3, 4, 10].map(n => calculateScore(1, n)), [200, 240, 280, 320, 320])
-  for (let n = 1; n <= 6; n++) {
+  assert.deepEqual([1, 2, 3, 4, 10, 11, 15].map(n => calculateScore(1, n)), [200, 240, 280, 320, 560, 600, 600])
+  for (let n = 1; n <= 15; n++) {
     assert.ok(calculateScore(2, n) > calculateScore(1, n) + calculateScore(1, n + 1))
   }
-  assert.deepEqual([499, 500, 1499, 1500].map(getDifficultyStage), [1, 2, 2, 3])
+  for (const shape of PIECES) {
+    const { next, effect } = playMove({ ...createGame(), pieces: [piece(shape.id)] }, shape.id, at(0, 0))
+    assert.equal(next.score, shape.cells.length * 10)
+    assert.equal(next.lineScore, 0)
+    assert.equal(effect, null)
+  }
+})
+
+test('两次铺垫仍可接续连击，第三次未消才重置，非法操作不计入', () => {
+  let g = createGame()
+  const put = (row, clear) => {
+    if (clear) for (let col = 0; col < 7; col++) g.board[row][col] = tile()
+    const { next, effect } = playMove({ ...g, pieces: [piece('single')] }, 'single', at(row, 7), domino)
+    g = next
+    return effect
+  }
+  assert.equal(put(0, true).clearBonus, 1200)
+  put(1, false)
+  put(2, false)
+  assert.equal(g.comboMisses, 2)
+  assert.equal(playMove(g, g.pieces[0].instanceId, at(1, 7)), null)
+  const effect = put(3, true)
+  assert.equal(effect.clearBonus, 0)
+  assert.equal(effect.linePoints, 240)
+  assert.equal(g.lineScore, 440)
+  assert.equal(g.combo, 2)
+  assert.equal(g.comboMisses, 0)
+  put(3, false)
+  put(4, false)
+  put(5, false)
+  assert.equal(g.combo, 0)
+  assert.equal(put(6, true).combo, 1)
+  assert.equal(g.bestCombo, 2)
+})
+
+test('炸弹连锁完成全清，落子、消线、爆炸和全清奖励各结算一次', () => {
+  const game = createGame()
+  for (let c = 1; c < 8; c++) game.board[0][c] = tile()
+  game.board[0][1] = tile('normal')
+  game.board[1][2] = tile('star')
+  game.board[3][4] = tile()
+  const { next, effect } = playMove({ ...game, pieces: [piece('single')] }, 'single', at(0, 0))
+  assert.equal(effect.waves.length, 2)
+  assert.equal(effect.clearBonus, 1200)
+  assert.equal(next.score, 10 + 200 + 100 + 175 + 1200)
+  assert.equal(next.lineScore, 200)
+  assert.deepEqual(next.board, createEmptyBoard())
 })
 
 test('无路可走才结束，旋转可放、爆炸后有空位时继续', () => {
