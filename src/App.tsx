@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, RefObject } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
+import { clickPosition, dragLayout, measureBoard, projectDrag, type BoardMetrics, type DragLayout } from './drag'
 import {
   BOARD_SIZE,
   BOMB_INTERVAL,
@@ -20,7 +21,6 @@ import {
   createGame,
   getDifficulty,
   getPieceCellsAt,
-  getRotatedCells,
   playMove,
   resolvePlacement,
 } from './game/game'
@@ -31,8 +31,24 @@ import { loadGameData, saveGameData, type LocalGameData } from './storage/localS
 
 type Screen = 'start' | 'playing' | 'game-over'
 
-type DragState = {
+type Preview = { piece: Piece; position: Position }
+type BoardHandle = {
+  measure: () => BoardMetrics | null
+  setPreview: (preview: Preview | null) => void
+}
+
+type DragLayer = {
   pieceId: string
+  metrics: BoardMetrics
+  element: RefObject<HTMLDivElement | null>
+}
+
+type DragState = {
+  piece: Piece
+  layer: DragLayer
+  layout: DragLayout
+  target: (Position & { valid: boolean }) | null
+  frame: number | null
   pointerId: number
   mouse: boolean
   touch: boolean
@@ -45,35 +61,7 @@ type DragState = {
   captureTarget: HTMLButtonElement
 }
 
-type BoardMetrics = {
-  originX: number
-  originY: number
-  cellWidth: number
-  cellHeight: number
-  stepX: number
-  stepY: number
-  gapX: number
-  gapY: number
-  left: number
-  top: number
-  right: number
-  bottom: number
-}
-
-type DragVisual = {
-  pieceId: string
-  x: number
-  y: number
-  cellWidth: number
-  cellHeight: number
-  gapX: number
-  gapY: number
-  snapped: boolean
-  valid: boolean
-}
-
 const DRAG_THRESHOLD = 3
-const BOARD_MAGNET = 18
 const tileStyle = (color: string) => ({
   '--tile-color': color,
   '--tile-highlight': PALETTE[color],
@@ -107,143 +95,24 @@ const formatScore = (score: number) => score.toLocaleString('zh-CN')
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
-const getPieceDimensions = (piece: Piece) => {
-  const cells = getRotatedCells(piece)
-  return {
-    rows: Math.max(...cells.map((cell) => cell.row)) + 1,
-    columns: Math.max(...cells.map((cell) => cell.column)) + 1,
-  }
+function cancelDragFrame(drag: DragState) {
+  if (drag.frame !== null) cancelAnimationFrame(drag.frame)
+  drag.frame = null
 }
 
-const getDropPositionFromCell = (piece: Piece, cell: Position): Position => {
-  const { rows, columns } = getPieceDimensions(piece)
-  const desiredRow = cell.row - Math.floor((rows - 1) / 2)
-  const desiredColumn = cell.column - Math.floor((columns - 1) / 2)
-  return {
-    row: clamp(desiredRow, 0, Math.max(0, BOARD_SIZE - rows)),
-    column: clamp(desiredColumn, 0, Math.max(0, BOARD_SIZE - columns)),
-  }
-}
-
-const measureBoard = (boardElement: HTMLDivElement | null): BoardMetrics | null => {
-  if (!boardElement) return null
-  const first = boardElement.querySelector<HTMLElement>('[data-cell-index="0"]')
-  const right = boardElement.querySelector<HTMLElement>('[data-cell-index="1"]')
-  const below = boardElement.querySelector<HTMLElement>(`[data-cell-index="${BOARD_SIZE}"]`)
-  if (!first || !right || !below) return null
-
-  const firstRect = first.getBoundingClientRect()
-  const rightRect = right.getBoundingClientRect()
-  const belowRect = below.getBoundingClientRect()
-  const gridRect = boardElement.getBoundingClientRect()
-  const stepX = rightRect.left - firstRect.left
-  const stepY = belowRect.top - firstRect.top
-
-  if (firstRect.width <= 0 || firstRect.height <= 0 || stepX <= 0 || stepY <= 0) return null
-
-  return {
-    originX: firstRect.left,
-    originY: firstRect.top,
-    cellWidth: firstRect.width,
-    cellHeight: firstRect.height,
-    stepX,
-    stepY,
-    gapX: Math.max(0, rightRect.left - firstRect.right),
-    gapY: Math.max(0, belowRect.top - firstRect.bottom),
-    left: gridRect.left,
-    top: gridRect.top,
-    right: gridRect.right,
-    bottom: gridRect.bottom,
-  }
-}
-
-const getDropTarget = (metrics: BoardMetrics, clientX: number, clientY: number, piece: Piece) => {
-  const nearBoard = (
-    clientX >= metrics.left - BOARD_MAGNET
-    && clientX <= metrics.right + BOARD_MAGNET
-    && clientY >= metrics.top - BOARD_MAGNET
-    && clientY <= metrics.bottom + BOARD_MAGNET
-  )
-  if (!nearBoard) return null
-
-  const column = clamp(Math.floor((clientX - metrics.originX) / metrics.stepX), 0, BOARD_SIZE - 1)
-  const row = clamp(Math.floor((clientY - metrics.originY) / metrics.stepY), 0, BOARD_SIZE - 1)
-  return getDropPositionFromCell(piece, { row, column })
-}
-
-function touchAnchor(y: number, rows: number, metrics: BoardMetrics) {
-  const lift = clamp(metrics.stepY * (rows / 2 + .6), 48, 100)
-  // In landscape the finger can reach the screen edge before the ghost reaches
-  // the bottom row. Taper the offset below row two only when space is tight.
-  const lastCenter = metrics.originY + (BOARD_SIZE - 1) * metrics.stepY + metrics.cellHeight / 2
-  const limit = window.innerHeight - 12
-  const shortage = Math.max(0, lastCenter + lift - limit)
-  const start = metrics.originY + 1.5 * metrics.stepY + lift
-  return y - lift + shortage * clamp((y - start) / Math.max(1, limit - start), 0, 1)
-}
-
-const getDragVisual = (
-  piece: Piece,
-  clientX: number,
-  clientY: number,
-  board: Board,
-  boardElement: HTMLDivElement | null,
-  touch: boolean,
-): { position: Position | null; visual: DragVisual | null } => {
-  const metrics = measureBoard(boardElement)
-  if (!metrics) return { position: null, visual: null }
-
-  const { rows, columns } = getPieceDimensions(piece)
-  // The visual, the highlighted footprint and pointer-up use this same anchor.
-  if (touch) clientY = touchAnchor(clientY, rows, metrics)
-  const position = getDropTarget(metrics, clientX, clientY, piece)
-  if (position) {
-    return {
-      position,
-      visual: {
-        pieceId: piece.instanceId,
-        x: metrics.originX + position.column * metrics.stepX,
-        y: metrics.originY + position.row * metrics.stepY,
-        cellWidth: metrics.cellWidth,
-        cellHeight: metrics.cellHeight,
-        gapX: metrics.gapX,
-        gapY: metrics.gapY,
-        snapped: true,
-        valid: canPlacePiece(board, piece, position),
-      },
-    }
-  }
-
-  const ghostWidth = columns * metrics.cellWidth + Math.max(0, columns - 1) * metrics.gapX
-  const ghostHeight = rows * metrics.cellHeight + Math.max(0, rows - 1) * metrics.gapY
-  return {
-    position: null,
-    visual: {
-      pieceId: piece.instanceId,
-      x: clientX - ghostWidth / 2,
-      y: clientY - ghostHeight / 2,
-      cellWidth: metrics.cellWidth,
-      cellHeight: metrics.cellHeight,
-      gapX: metrics.gapX,
-      gapY: metrics.gapY,
-      snapped: false,
-      valid: true,
-    },
-  }
-}
-
-function returnToSlot(drag: DragState, visual: DragVisual) {
+function returnToSlot(drag: DragState, x: number, y: number) {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
   const shape = drag.captureTarget.querySelector<HTMLElement>('.piece-shape')
   if (!shape) return
+  // Read the slot once on release. Rotation can change its thumbnail scale.
   const box = shape.getBoundingClientRect()
-  const size = shape.querySelector('.piece-shape-cell')!.getBoundingClientRect().width
-  const scale = visual.cellWidth / size
-  if (!Number.isFinite(scale)) return
+  if (!box.width || !box.height) return
+  const scaleX = drag.layout.width / box.width
+  const scaleY = drag.layout.height / box.height
   shape.animate([
-    { transform: `translate(${visual.x - box.left}px, ${visual.y - box.top}px) scale(${scale})`, opacity: .9 },
-    { transform: 'translate(0,0) scale(1)', opacity: 1 },
-  ], { duration: 205, easing: 'cubic-bezier(.2,.76,.32,1)', composite: 'replace' })
+    { transform: `translate3d(${x - box.left}px, ${y - box.top}px, 0) scale(${scaleX}, ${scaleY})`, opacity: .94 },
+    { transform: 'translate3d(0,0,0) scale(1)', opacity: 1 },
+  ], { duration: 205, easing: 'cubic-bezier(.2,.76,.32,1)' })
 }
 
 function ArrowUpRightIcon() {
@@ -339,47 +208,44 @@ function PieceShape({ piece, className = '' }: { piece: Piece; className?: strin
   )
 }
 
-function GameBoard({
+const GameBoard = memo(function GameBoard({
   board,
   boardRef,
-  selectedPiece,
-  previewPosition,
   effects,
   onCellClick,
 }: {
   board: Board
-  boardRef: RefObject<HTMLDivElement | null>
-  selectedPiece: Piece | null
-  previewPosition: Position | null
+  boardRef: RefObject<BoardHandle | null>
   effects: ClearEffect[]
   onCellClick: (position: Position) => void
 }) {
-  const previewCells = useMemo(() => {
-    if (!selectedPiece || !previewPosition) return new Set<string>()
-    return new Set(getPieceCellsAt(selectedPiece, previewPosition).map((cell) => `${cell.row}:${cell.column}`))
-  }, [previewPosition, selectedPiece])
-  const previewValid = selectedPiece && previewPosition
-    ? canPlacePiece(board, selectedPiece, previewPosition)
-    : false
+  const gridRef = useRef<HTMLDivElement>(null)
+  const [target, setPreview] = useState<Preview | null>(null)
+  useImperativeHandle(boardRef, () => ({
+    measure: () => measureBoard(gridRef.current),
+    setPreview,
+  }), [])
   const preview = useMemo(() => {
-    if (!selectedPiece || !previewPosition || !previewValid) return null
-    return resolvePlacement(board, selectedPiece, previewPosition)
-  }, [board, previewPosition, previewValid, selectedPiece])
+    if (!target) return null
+    const { piece, position } = target
+    const cells = new Set(getPieceCellsAt(piece, position).map(c => c.row * BOARD_SIZE + c.column))
+    return { ...resolvePlacement(board, piece, position), cells }
+  }, [board, target])
   const bombCount = preview?.waves.reduce((sum, wave) => sum + wave.centers.length, 0) ?? 0
   const lastEffect = effects.at(-1)
 
   return (
     <div className="board-frame">
       <div
-        ref={boardRef}
+        ref={gridRef}
         className="board-grid"
         role="grid"
         aria-label="游戏棋盘"
-        style={selectedPiece ? { '--preview-color': selectedPiece.color } as CSSProperties : undefined}
+        style={target ? { '--preview-color': target.piece.color } as CSSProperties : undefined}
       >
         {board.flatMap((row, rowIndex) => row.map((cell, columnIndex) => {
           const key = `${rowIndex}:${columnIndex}`
-          const isPreview = previewCells.has(key)
+          const isPreview = preview?.cells.has(rowIndex * BOARD_SIZE + columnIndex)
           const willClear = preview?.rows.includes(rowIndex) || preview?.columns.includes(columnIndex)
           const inBlast = preview?.blastArea.has(rowIndex * BOARD_SIZE + columnIndex)
           return (
@@ -387,8 +253,7 @@ function GameBoard({
               className={[
                 'board-cell',
                 cell ? 'board-cell-filled' : '',
-                isPreview && previewValid ? 'board-cell-preview-valid' : '',
-                isPreview && !previewValid ? 'board-cell-preview-invalid' : '',
+                isPreview ? 'board-cell-preview-valid' : '',
                 willClear ? 'board-cell-line-preview' : '',
                 inBlast ? 'board-cell-blast-preview' : '',
                 inBlast && cell?.bomb ? 'board-cell-armed' : '',
@@ -420,7 +285,7 @@ function GameBoard({
       </span>
     </div>
   )
-}
+})
 
 function PieceCard({
   piece,
@@ -461,28 +326,21 @@ function PieceCard({
   )
 }
 
-function DragGhost({ piece, visual }: { piece: Piece; visual: DragVisual }) {
+function DragGhost({ piece, layer }: { piece: Piece; layer: DragLayer }) {
+  const { stepX, stepY, gapX, gapY } = layer.metrics
   return (
     <div
-      className={[
-        'drag-ghost',
-        visual.snapped ? 'drag-ghost-snapped' : '',
-        visual.snapped && !visual.valid ? 'drag-ghost-invalid' : '',
-      ].filter(Boolean).join(' ')}
+      ref={layer.element}
+      className="drag-ghost"
       style={{
-        left: `${visual.x}px`,
-        top: `${visual.y}px`,
-        '--piece-cell-width': `${visual.cellWidth}px`,
-        '--piece-cell-height': `${visual.cellHeight}px`,
-        '--piece-gap-x': `${visual.gapX}px`,
-        '--piece-gap-y': `${visual.gapY}px`,
+        '--piece-cell-width': `${stepX - gapX}px`,
+        '--piece-cell-height': `${stepY - gapY}px`,
+        '--piece-gap-x': `${gapX}px`,
+        '--piece-gap-y': `${gapY}px`,
       } as CSSProperties}
       aria-hidden="true"
     >
-      <PieceShape piece={piece} className="drag-ghost-shape" />
-      {visual.snapped && (
-        <span className="drag-ghost-label">{visual.valid ? '松开放置' : '位置被占用'}</span>
-      )}
+      <PieceShape piece={piece} />
     </div>
   )
 }
@@ -672,13 +530,12 @@ function ScoreHud({ game, target, best }: { game: Game; target: number; best: nu
 function PlayingScreen({
   game,
   selectedPieceId,
-  previewPosition,
   effects,
   displayScore,
   highScore,
   soundEnabled,
   boardRef,
-  dragVisual,
+  dragLayer,
   onPiecePointerDown,
   onPieceLostPointerCapture,
   onPieceClick,
@@ -689,13 +546,12 @@ function PlayingScreen({
 }: {
   game: Game
   selectedPieceId: string | null
-  previewPosition: Position | null
   effects: ClearEffect[]
   displayScore: number
   highScore: number
   soundEnabled: boolean
-  boardRef: RefObject<HTMLDivElement | null>
-  dragVisual: DragVisual | null
+  boardRef: RefObject<BoardHandle | null>
+  dragLayer: DragLayer | null
   onPiecePointerDown: (event: ReactPointerEvent<HTMLButtonElement>, piece: Piece) => void
   onPieceLostPointerCapture: (event: ReactPointerEvent<HTMLButtonElement>) => void
   onPieceClick: (piece: Piece) => void
@@ -705,9 +561,8 @@ function PlayingScreen({
   onToggleSound: () => void
 }) {
   const { board, pieces, lineScore, moves, starReady } = game
-  const selectedPiece = pieces.find((piece) => piece.instanceId === selectedPieceId) ?? null
-  const draggingPiece = dragVisual ? pieces.find((piece) => piece.instanceId === dragVisual.pieceId) ?? null : null
-  const draggingPieceId = dragVisual?.pieceId ?? null
+  const draggingPiece = dragLayer ? pieces.find((piece) => piece.instanceId === dragLayer.pieceId) ?? null : null
+  const draggingPieceId = dragLayer?.pieceId ?? null
   const { stage, stageCount, label, fraction, round } = getDifficulty(moves, lineScore)
   const progress = Math.round(100 * (stage + fraction) / stageCount)
   const untilBomb = BOMB_INTERVAL - moves % BOMB_INTERVAL
@@ -798,8 +653,6 @@ function PlayingScreen({
           <GameBoard
             board={board}
             boardRef={boardRef}
-            selectedPiece={selectedPiece}
-            previewPosition={previewPosition}
             effects={effects}
             onCellClick={onCellClick}
           />
@@ -848,8 +701,8 @@ function PlayingScreen({
         <span>最高分仅保存在当前浏览器</span>
       </footer>
 
-      {draggingPiece && dragVisual && createPortal(
-        <DragGhost piece={draggingPiece} visual={dragVisual} />,
+      {draggingPiece && dragLayer && createPortal(
+        <DragGhost piece={draggingPiece} layer={dragLayer} />,
         document.body,
       )}
     </main>
@@ -861,13 +714,12 @@ function App() {
   const [saveData, setSaveData] = useState<LocalGameData>(() => loadGameData())
   const [game, setGame] = useState(() => createGame())
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(null)
-  const [previewPosition, setPreviewPosition] = useState<Position | null>(null)
-  const [dragVisual, setDragVisual] = useState<DragVisual | null>(null)
+  const [dragLayer, setDragLayer] = useState<DragLayer | null>(null)
   const { effects, pendingPoints, resetEffects, showEffect } = useClearEffects()
   const [roundStartHighScore, setRoundStartHighScore] = useState(0)
   const [sound] = useState(() => new GameSound())
 
-  const boardRef = useRef<HTMLDivElement>(null)
+  const boardRef = useRef<BoardHandle>(null)
   const dragRef = useRef<DragState | null>(null)
   const suppressClickRef = useRef(false)
   const suppressContextMenuRef = useRef(false)
@@ -888,20 +740,54 @@ function App() {
     })
   }, [])
 
+  const clearDrag = useCallback(() => {
+    const drag = dragRef.current
+    if (!drag) return
+    dragRef.current = null
+    cancelDragFrame(drag)
+    if (drag.captureTarget.hasPointerCapture?.(drag.pointerId)) {
+      drag.captureTarget.releasePointerCapture(drag.pointerId)
+    }
+    setDragLayer(null)
+    boardRef.current?.setPreview(null)
+  }, [])
+
+  const paintDrag = useCallback((drag: DragState, inFrame = false) => {
+    const layer = drag.layer.element.current
+    if (!layer || drag !== dragRef.current) return
+    const { x, y, position } = projectDrag(drag.layout, drag.lastX, drag.lastY)
+    layer.style.transform = `translate3d(${x}px,${y}px,0)`
+
+    const previous = drag.target
+    if (position.row === previous?.row && position.column === previous.column) return
+    const { piece } = drag
+    const valid = canPlacePiece(gameRef.current.board, piece, position)
+    drag.target = { ...position, valid }
+    if (!valid && previous?.valid === false) return
+    const update = () => boardRef.current?.setPreview(valid ? { piece, position } : null)
+    // A frame callback runs just before paint. Commit a changed footprint in
+    // that same frame, without rendering the HUD, tray or floating layer.
+    if (inFrame) flushSync(update)
+    else update()
+  }, [])
+
+  useLayoutEffect(() => {
+    const drag = dragRef.current
+    if (drag && drag.layer === dragLayer) paintDrag(drag)
+  }, [dragLayer, paintDrag])
+
   const startGame = useCallback(() => {
     if (saveData.soundEnabled) sound.enable()
-    dragRef.current = null
+    clearDrag()
     suppressClickRef.current = false
     suppressContextMenuRef.current = false
-    setDragVisual(null)
-    setPreviewPosition(null)
     commit(createGame())
     setSelectedPieceId(null)
     selectedPieceIdRef.current = null
     resetEffects()
     setRoundStartHighScore(saveData.highScore)
     setScreen('playing')
-  }, [commit, resetEffects, saveData.highScore, saveData.soundEnabled, sound])
+  }, [clearDrag, commit, resetEffects, saveData.highScore, saveData.soundEnabled, sound])
 
   const resolvePlacedPiece = useCallback((piece: Piece, position: Position) => {
     if (screen !== 'playing') return
@@ -910,11 +796,8 @@ function App() {
     if (!move) return
     const { next, effect } = move
     commit(next)
-    dragRef.current = null
     setSelectedPieceId(null)
     selectedPieceIdRef.current = null
-    setPreviewPosition(null)
-    setDragVisual(null)
     if (effect) showEffect(effect)
     if (next.score > roundStartHighScore || effect || next.over) {
       updateSaveData(current => ({
@@ -947,19 +830,14 @@ function App() {
     sound.rotate()
 
     const drag = dragRef.current
-    if (drag && drag.pieceId === pieceId && drag.moved) {
-      const { position, visual } = getDragVisual(
-        rotatedPiece,
-        drag.lastX,
-        drag.lastY,
-        gameRef.current.board,
-        boardRef.current,
-        drag.touch,
-      )
-      setPreviewPosition(position)
-      setDragVisual(visual)
+    if (drag && drag.piece.instanceId === pieceId) {
+      cancelDragFrame(drag)
+      drag.piece = rotatedPiece
+      drag.layout = dragLayout(rotatedPiece, drag.layer.metrics, drag.touch)
+      drag.target = null
+      if (drag.moved) paintDrag(drag)
     }
-  }, [commit, sound])
+  }, [commit, paintDrag, sound])
 
   const handleRotate = useCallback(() => {
     const pieceId = selectedPieceIdRef.current
@@ -970,12 +848,13 @@ function App() {
   const selectPiece = useCallback((piece: Piece) => {
     selectedPieceIdRef.current = piece.instanceId
     setSelectedPieceId(piece.instanceId)
-    setPreviewPosition(null)
   }, [])
 
   const handlePiecePointerDown = useCallback((event: ReactPointerEvent<HTMLButtonElement>, piece: Piece) => {
     if (dragRef.current || gameRef.current.over) return
     if (event.button !== 0) return
+    const metrics = boardRef.current?.measure()
+    if (!metrics) return
     event.preventDefault()
     event.currentTarget.querySelector('.piece-shape')?.getAnimations().forEach(a => a.cancel())
     try {
@@ -983,12 +862,13 @@ function App() {
     } catch {
       // Pointer capture can be unavailable in older embedded browsers.
     }
-    selectedPieceIdRef.current = piece.instanceId
-    setSelectedPieceId(piece.instanceId)
-    setPreviewPosition(null)
-    setDragVisual(null)
+    selectPiece(piece)
     dragRef.current = {
-      pieceId: piece.instanceId,
+      piece,
+      layer: { pieceId: piece.instanceId, metrics, element: createRef<HTMLDivElement>() },
+      layout: dragLayout(piece, metrics, event.pointerType === 'touch'),
+      target: null,
+      frame: null,
       pointerId: event.pointerId,
       mouse: event.pointerType === 'mouse',
       touch: event.pointerType === 'touch',
@@ -1000,23 +880,12 @@ function App() {
       moved: false,
       captureTarget: event.currentTarget,
     }
-  }, [])
+  }, [selectPiece])
 
   const handlePieceClick = useCallback((piece: Piece) => {
     if (dragRef.current || gameRef.current.over) return
     selectPiece(piece)
   }, [selectPiece])
-
-  const clearDrag = useCallback(() => {
-    const drag = dragRef.current
-    if (!drag) return
-    dragRef.current = null
-    if (drag.captureTarget.hasPointerCapture?.(drag.pointerId)) {
-      drag.captureTarget.releasePointerCapture(drag.pointerId)
-    }
-    setDragVisual(null)
-    setPreviewPosition(null)
-  }, [])
 
   const handlePieceLostPointerCapture = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.pointerId === dragRef.current?.pointerId && event.buttons === 0) clearDrag()
@@ -1027,7 +896,7 @@ function App() {
     if (!pieceId || dragRef.current) return
     const piece = gameRef.current.pieces.find((candidate) => candidate.instanceId === pieceId)
     if (!piece) return
-    resolvePlacedPiece(piece, getDropPositionFromCell(piece, position))
+    resolvePlacedPiece(piece, clickPosition(piece, position))
   }, [resolvePlacedPiece])
 
   useEffect(() => {
@@ -1039,11 +908,23 @@ function App() {
       if (!drag?.moved) return
 
       suppressClickRef.current = true
-      const piece = gameRef.current.pieces.find((candidate) => candidate.instanceId === drag.pieceId)
-      if (!piece) return
-      const { position, visual } = getDragVisual(piece, event.clientX, event.clientY, gameRef.current.board, boardRef.current, drag.touch)
-      if (position && visual?.valid) resolvePlacedPiece(piece, position)
-      else if (visual) returnToSlot(drag, visual)
+      // A release may arrive before the queued animation frame. Always use
+      // the final pointer coordinates, with the same layout as the preview.
+      const { position, x, y } = projectDrag(drag.layout, event.clientX, event.clientY)
+      if (canPlacePiece(gameRef.current.board, drag.piece, position)) resolvePlacedPiece(drag.piece, position)
+      else returnToSlot(drag, x, y)
+    }
+
+    const handleResize = () => {
+      const drag = dragRef.current
+      if (!drag) return
+      const metrics = boardRef.current?.measure()
+      if (!metrics) return clearDrag()
+      cancelDragFrame(drag)
+      drag.layer = { ...drag.layer, metrics }
+      drag.layout = dragLayout(drag.piece, metrics, drag.touch)
+      drag.target = null
+      if (drag.moved) setDragLayer(drag.layer)
     }
 
     const handleClick = (event: MouseEvent) => {
@@ -1093,7 +974,7 @@ function App() {
         if (rotate) {
           event.preventDefault()
           suppressContextMenuRef.current = true
-          rotatePiece(drag.pieceId)
+          rotatePiece(drag.piece.instanceId)
           if (drag.moved) return // rotatePiece already refreshed the preview at lastX/lastY.
         }
       }
@@ -1102,12 +983,15 @@ function App() {
         const distance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY)
         if (distance < DRAG_THRESHOLD) return
         drag.moved = true
+        setDragLayer(drag.layer)
+        return
       }
-      const piece = gameRef.current.pieces.find((candidate) => candidate.instanceId === drag.pieceId)
-      if (!piece) return
-      const { position, visual } = getDragVisual(piece, drag.lastX, drag.lastY, gameRef.current.board, boardRef.current, drag.touch)
-      setPreviewPosition(current => current?.row === position?.row && current?.column === position?.column ? current : position)
-      setDragVisual(visual)
+      if (drag.frame === null) {
+        drag.frame = requestAnimationFrame(() => {
+          drag.frame = null
+          paintDrag(drag, true)
+        })
+      }
     }
 
     const handlePointerUp = (event: PointerEvent) => {
@@ -1144,6 +1028,7 @@ function App() {
     window.addEventListener('mouseup', handleMouseUp)
     window.addEventListener('pointercancel', handlePointerCancel)
     window.addEventListener('contextmenu', handleContextMenu, true)
+    window.addEventListener('resize', handleResize)
     window.addEventListener('blur', clearDrag)
     document.addEventListener('visibilitychange', handleVisibilityChange)
     return () => {
@@ -1154,10 +1039,11 @@ function App() {
       window.removeEventListener('mouseup', handleMouseUp)
       window.removeEventListener('pointercancel', handlePointerCancel)
       window.removeEventListener('contextmenu', handleContextMenu, true)
+      window.removeEventListener('resize', handleResize)
       window.removeEventListener('blur', clearDrag)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [clearDrag, handleRotate, resolvePlacedPiece, rotatePiece, screen, selectPiece])
+  }, [clearDrag, handleRotate, paintDrag, resolvePlacedPiece, rotatePiece, screen, selectPiece])
 
   useEffect(() => {
     if (screen !== 'playing') return
@@ -1170,7 +1056,6 @@ function App() {
         clearDrag()
         selectedPieceIdRef.current = null
         setSelectedPieceId(null)
-        setPreviewPosition(null)
       }
     }
     window.addEventListener('keydown', handleKeyDown)
@@ -1206,13 +1091,12 @@ function App() {
     <PlayingScreen
       game={game}
       selectedPieceId={selectedPieceId}
-      previewPosition={previewPosition}
       effects={effects}
       displayScore={displayScore}
       highScore={roundStartHighScore}
       soundEnabled={saveData.soundEnabled}
       boardRef={boardRef}
-      dragVisual={dragVisual}
+      dragLayer={dragLayer}
       onPiecePointerDown={handlePiecePointerDown}
       onPieceLostPointerCapture={handlePieceLostPointerCapture}
       onPieceClick={handlePieceClick}

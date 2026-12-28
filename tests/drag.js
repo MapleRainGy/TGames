@@ -30,12 +30,21 @@ function expectCells(kind, expected) {
   const actual = indices(kind)
   check(String(actual) === String(expected), kind + ' expected ' + expected + ', got ' + actual)
 }
+function at(i, columns = 0, rows = 0) {
+  const rect = cell(i).getBoundingClientRect()
+  const a = cell(0).getBoundingClientRect(), b = cell(63).getBoundingClientRect()
+  return {
+    x: rect.left + rect.width / 2 + columns * (b.left - a.left) / 7,
+    y: rect.top + rect.height / 2 + rows * (b.top - a.top) / 7,
+  }
+}
+const point = i => typeof i === 'number' ? at(i) : i
 function pointer(type, el, button, buttons, where = el, pointerType = 'mouse') {
-  const rect = where.getBoundingClientRect()
+  const rect = where instanceof Element ? where.getBoundingClientRect() : where
   const touchOffset = pointerType === 'touch' && where !== el
-    ? Math.min(100, Math.max(48, 1.1 * (cell(8).getBoundingClientRect().top - cell(0).getBoundingClientRect().top))) : 0
+    ? Math.min(innerHeight - 12 - at(63).y, 100, Math.max(48, 1.1 * (at(8).y - at(0).y))) : 0
   return el.dispatchEvent(new PointerEvent(type, {
-    clientX: rect.x + rect.width / 2, clientY: Math.min(innerHeight - 12, rect.y + rect.height / 2 + touchOffset),
+    clientX: rect.x + (rect.width ?? 0) / 2, clientY: Math.min(innerHeight - 12, rect.y + (rect.height ?? 0) / 2 + touchOffset),
     button, buttons, pointerType, pointerId: pointerType === 'touch' ? 8 : 1,
     bubbles: true, cancelable: true, isPrimary: true,
   }))
@@ -48,15 +57,67 @@ function right(el) {
   check(!menu(el), '未拦截游戏区域的右键菜单')
 }
 function chord(i) {
-  pointer('pointermove', card(), 2, 3, cell(i))
-  pointer('pointermove', card(), 2, 1, cell(i))
+  pointer('pointermove', card(), 2, 3, point(i))
+  pointer('pointermove', card(), 2, 1, point(i))
 }
-const move = (i, type) => pointer('pointermove', card(), -1, 1, cell(i), type)
-const drop = (i, type) => pointer('pointerup', card(), 0, 0, cell(i), type)
+const move = (i, type) => pointer('pointermove', card(), -1, 1, point(i), type)
+const drop = (i, type) => pointer('pointerup', card(), 0, 0, point(i), type)
 async function drag(i, type = 'mouse') {
   pointer('pointerdown', card(), 0, 1, card(), type)
   move(i, type)
   await frame()
+}
+
+function expectFloatingAt(pos) {
+  const rect = find('.drag-ghost').getBoundingClientRect()
+  check(Math.abs(rect.left + rect.width / 2 - pos.x) < .1 &&
+    Math.abs(rect.top + rect.height / 2 - pos.y) < .1, '拖动层未精确跟随指针')
+}
+
+async function checkMotion() {
+  const ghost = find('.drag-ghost'), grid = find('.board-grid')
+  const start = at(27), end = { x: start.x + 6.25, y: start.y - 4.5 }
+  const next = at(27, .54, 0)
+  const transform = ghost.style.transform
+  let writes = 0, mutations = 0, reads = 0
+  const layerObserver = new MutationObserver(records => { writes += records.length })
+  const gridObserver = new MutationObserver(records => { mutations += records.length })
+  layerObserver.observe(ghost, { attributes: true, attributeFilter: ['style'] })
+  gridObserver.observe(grid, { attributes: true, subtree: true, childList: true })
+  const read = Element.prototype.getBoundingClientRect
+  Element.prototype.getBoundingClientRect = function () {
+    if (grid.contains(this)) reads++
+    return read.call(this)
+  }
+  try {
+    for (let i = 1; i <= 50; i++) move({ x: start.x + 6.25 * i / 50, y: start.y - 4.5 * i / 50 })
+    check(ghost.style.transform === transform, '同一帧内提前写入浮层位置')
+    await frame()
+    expectFloatingAt(end)
+    expectCells('preview-valid', [26,27,28])
+    check(writes === 1 && mutations === 0, '高频移动未合并或同格内重复刷新预览')
+    move(next)
+    await frame()
+    expectFloatingAt(next)
+    expectCells('preview-valid', [27,28,29])
+    check(reads === 0 && mutations > 0, '跨格刷新时重复测量棋盘或没有更新落点')
+    move(start)
+    await frame()
+  } finally {
+    Element.prototype.getBoundingClientRect = read
+    layerObserver.disconnect()
+    gridObserver.disconnect()
+  }
+  const step = at(28).x - start.x
+  grid.style.transform = 'translateX(' + step + 'px)'
+  window.dispatchEvent(new Event('resize'))
+  await frame()
+  expectFloatingAt(start)
+  expectCells('preview-valid', [25,26,27])
+  grid.style.removeProperty('transform')
+  window.dispatchEvent(new Event('resize'))
+  await frame()
+  expectCells('preview-valid', [26,27,28])
 }
 async function run() {
   await frame()
@@ -95,6 +156,11 @@ async function run() {
 
   await drag(27)
   expectCells('preview-valid', [26,27,28])
+  check(getComputedStyle(shape()).visibility === 'hidden', '拖起后原槽仍显示方块')
+  check(find('.drag-ghost').textContent === '' && !find('.drag-ghost-label'), '浮层带有多余文字')
+  check(getComputedStyle(cell(27)).getPropertyValue('--preview-color') === colors[0], '预览轮廓颜色错误')
+  await checkMotion()
+  report('通过 · 像素跟随、帧内合并、同格不重绘、跨格免测量、窗口变化重测')
   pointer('pointermove', card(), 2, 3, cell(27))
   pointer('pointermove', card(), -1, 3, cell(27))
   await frame()
@@ -109,8 +175,12 @@ async function run() {
   expectCells('filled', [])
   move(63)
   await frame()
+  expectCells('preview-valid', [])
+  expectFloatingAt(at(63))
+  move(55)
+  await frame()
   expectCells('preview-valid', [47,55,63])
-  drop(63)
+  drop(55)
   await frame()
   expectCells('filled', [47,55,63])
   check(JSON.parse(saved).highScore === 30 && find('.record-flash'), '不消线时未刷新纪录')
@@ -120,7 +190,10 @@ async function run() {
   report('通过 · 连续旋转、右下落位、尺寸、即时得分和破纪录')
 
   await drag(54)
-  expectCells('preview-invalid', [53,54,55])
+  expectCells('preview-valid', [])
+  expectCells('preview-invalid', [])
+  check(!find('.drag-ghost-invalid, .drag-ghost-label'), '占用时仍有红色状态或标签')
+  check(find('.drag-ghost .piece-shape').style.getPropertyValue('--tile-color') === colors[1], '碰撞后浮层变色')
   chord(54)
   await frame()
   expectCells('preview-valid', [46,54,62])
@@ -129,6 +202,7 @@ async function run() {
   const returning = shape().getAnimations().length > 0
   await frame()
   expectCells('filled', [47,55,63])
+  check(getComputedStyle(shape()).visibility === 'visible', '退回后候选仍隐藏')
   check(document.querySelectorAll('.piece-card').length === 2 && JSON.parse(saved).highScore === 30, '非法落点消耗了方块或加分')
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
     check(returning, '非法落点没有弹回')
@@ -145,14 +219,25 @@ async function run() {
   report('通过 · 占用检测、旋转后立即落下、先松左键只放一次')
 
   await drag(9)
+  move(19)
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
   drop(9)
   await frame()
   check(!find('.drag-ghost') && !find('.board-cell-preview-valid'), '取消后仍有预览')
-  await drag(9, 'touch')
+  await drag(at(14,.5))
+  expectCells('preview-valid', [14,15])
+  const outside = at(15,.15)
+  move(outside)
+  drop(outside)
+  await frame()
+  expectCells('filled', [29,37,45,47,55,63])
+  expectCells('preview-valid', [])
+  check(!find('.drag-ghost') && card(), '越界松手误放或留下浮层')
+  report('通过 · 帧内取消、合法位置快速越界松手不误放')
+  await drag(at(9,.5), 'touch')
   expectCells('preview-valid', [9,10])
   check(Math.abs(find('.drag-ghost').getBoundingClientRect().top - cell(9).getBoundingClientRect().top) < 1, '触屏预览偏移不一致')
-  drop(9, 'touch')
+  drop(at(9,.5), 'touch')
   await frame()
   expectCells('filled', [9,10,29,37,45,47,55,63])
   check(find('.record-flash') === firstRecord, '连续刷新纪录时重复庆祝')
@@ -164,26 +249,34 @@ async function run() {
   find('[aria-label="重新开始"]').click()
   await frame()
   for (const i of [0, 2]) {
-    await drag(i)
-    drop(i)
+    await drag(at(i,.5))
+    expectCells('preview-valid', [i,i+1])
+    drop(at(i,.5))
     await frame()
   }
-  await drag(5)
+  await drag(at(5,.5))
+  expectCells('preview-valid', [4,5,6,7])
   expectCells('line-preview', [0,1,2,3,4,5,6,7])
   expectCells('blast-preview', [0,1,8,9])
-  chord(5)
+  move(at(6,.13))
+  await frame()
+  expectCells('preview-valid', [])
+  expectCells('line-preview', [])
+  expectCells('blast-preview', [])
+  expectFloatingAt(at(6,.13))
+  chord(at(5,.5))
   await frame()
   expectCells('line-preview', [])
   expectCells('blast-preview', [])
-  chord(5); chord(5); chord(5)
+  chord(at(5,.5)); chord(at(5,.5)); chord(at(5,.5))
   await frame()
   expectCells('line-preview', [0,1,2,3,4,5,6,7])
   move(3)
   await frame()
   expectCells('line-preview', [])
-  move(5)
+  move(at(5,.5))
   const blast = until(() => find('.fx-board .fx-charge'), '缺少爆炸演出')
-  drop(5)
+  drop(at(5,.5))
   await blast
   expectCells('line-preview', [])
   check(find('.fx-points').textContent.includes('完美全清') && find('.fx-clear-bonus').textContent.includes('1200'), '缺少全清提示')
@@ -193,9 +286,9 @@ async function run() {
   const anchor = find('.fx-charge').getBoundingClientRect(), origin = cell(0).getBoundingClientRect()
   check(['width','height','left','top'].every(k => Math.abs(anchor[k] - origin[k]) < 1), '爆炸中心偏离格子')
   pointer('pointerdown', card(), 0, 1)
-  move(0)
-  chord(0)
-  drop(0)
+  move(at(0,.5))
+  chord(at(0,0,.5))
+  drop(at(0,0,.5))
   await until(() => indices('filled').length > 0, '动画中无法落子')
   expectCells('filled', [0,8])
   check(find('.fx-board'), '上一手演出未继续')
@@ -209,31 +302,32 @@ async function run() {
   find('[aria-label="重新开始"]').click()
   await frame()
   for (const i of [0,2,4,22,38,54]) {
-    await drag(i)
-    drop(i)
+    await drag(at(i,.5,.5))
+    expectCells('preview-valid', [i,i+1,i+8,i+9])
+    drop(at(i,.5,.5))
     await frame()
   }
-  await drag(6)
+  await drag(at(6,.5,.5))
   expectCells('line-preview', [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,22,23,30,31,38,39,46,47,54,55,62,63])
   const flash = until(() => find('.fx-tier-4'), '没有四线演出')
-  drop(6)
+  drop(at(6,.5,.5))
   await flash
   expectCells('filled', [])
   check(JSON.parse(saved).highScore === 3130, '交叉消除计分错误')
   check(find('.fx-tier-4') && find('.bomb-pill-ready'), '四线消除反馈或升级提示缺失')
   Math.random = () => .98 // next batch contains an asymmetric L
   for (const i of [0,2]) {
-    await drag(i)
-    drop(i)
+    await drag(at(i,.5,.5))
+    drop(at(i,.5,.5))
     await frame()
   }
-  await drag(35)
+  await drag(at(35,.25,.25))
   check(find('.piece-card .bomb-star'), '第九块后未得到星形炸弹')
   expectCells('preview-valid', [27,35,43,44])
-  chord(35)
+  chord(at(35,.25,.25))
   await frame()
   expectCells('preview-valid', [34,35,36,42])
-  drop(35)
+  drop(at(35,.25,.25))
   await frame()
   expectCells('filled', [0,1,2,3,8,9,10,11,34,35,36,42])
   await until(() => !find('.fx-board'), '四消未结束')
@@ -254,9 +348,9 @@ async function run() {
   check(!find('.fx-board') && find('.hud-item-primary strong').textContent === '0' && JSON.parse(saved).highScore === 3250,
     '上一局的动画或分数影响了新局')
   report('通过 · 中途重新开始清理延迟加分，保留最高分')
-  await drag(56, 'touch')
+  await drag(at(56,.5), 'touch')
   expectCells('preview-valid', [56,57])
-  drop(56, 'touch')
+  drop(at(56,.5), 'touch')
   await frame()
   expectCells('filled', [56,57])
   report('通过 · 手指不越过屏幕底边即可放入最后一行')

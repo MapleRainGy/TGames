@@ -827,19 +827,14 @@ svg {
   box-shadow: inset 0 0 0 1px #bbaeff0b;
   cursor: pointer;
 }
-.board-cell:not(.board-cell-filled):hover { background-color: #aba3ff2e; }
+.board-cell:not(.board-cell-filled, .board-cell-preview-valid):hover { background-color: #aba3ff2e; }
 .board-cell-preview-valid {
-  background: color-mix(in srgb, var(--preview-color) 40%, white);
-  box-shadow: 0 0 11px var(--preview-color), inset 0 0 0 2px #fffc;
+  background: color-mix(in srgb, var(--preview-color) 16%, transparent);
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--preview-color) 88%, transparent),
+    0 0 6px color-mix(in srgb, var(--preview-color) 24%, transparent);
 }
-.board-cell-preview-invalid::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: repeating-linear-gradient(135deg, #ff498187 0 5px, #c72e7850 5px 10px);
-  box-shadow: inset 0 0 0 2px #ff739e;
-}
+.board-cell-preview-valid.board-cell-line-preview::after { inset: 2px; }
 .board-cell-line-preview::after, .board-cell-blast-preview::before {
   content: "";
   pointer-events: none;
@@ -961,7 +956,7 @@ svg {
   background: var(--cyan);
 }
 .piece-card-dragging { border-style: dashed; }
-.piece-card-dragging .piece-card-shape { opacity: .2; }
+.piece-card-dragging > *, .piece-card-dragging::after { visibility: hidden; }
 .piece-card-index { position: absolute; top: 8px; left: 10px; font: 700 10px var(--numeric); color: #b4adde; }
 .piece-card-shape { display: grid; place-items: center; }
 .piece-card-name { font-size: 11px; font-weight: 600; color: #dad6ff; white-space: nowrap; }
@@ -974,32 +969,15 @@ svg {
 .game-footer { padding: 0 28px; font-size: 11px; font-family: inherit; letter-spacing: .06em; }
 .drag-ghost {
   position: fixed;
+  top: 0;
+  left: 0;
   z-index: 1000;
+  width: max-content;
   pointer-events: none;
-  filter: drop-shadow(0 9px 9px #20105261);
-  will-change: left, top;
+  opacity: .94;
+  filter: drop-shadow(0 7px 7px #20105255);
+  will-change: transform;
 }
-.drag-ghost-shape { background: none; }
-.drag-ghost-snapped { filter: brightness(1.08); opacity: .84; }
-.drag-ghost-invalid .tile-face {
-  background: linear-gradient(#f97c9e, #cd265f);
-  box-shadow: inset 0 0 0 2px #ffe3ec;
-  opacity: .74;
-}
-.drag-ghost-label {
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 7px);
-  transform: translateX(-50%);
-  font-size: 11px;
-  font-weight: 650;
-  padding: 4px 9px;
-  white-space: nowrap;
-  border-radius: 12px;
-  background: #24174be6;
-  border: 1px solid #d4c8ff77;
-}
-.drag-ghost-invalid .drag-ghost-label { background: #731942; border-color: #ff91ae; }
 
 
 /* Result */
