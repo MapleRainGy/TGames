@@ -708,8 +708,8 @@ function PlayingScreen({
   const selectedPiece = pieces.find((piece) => piece.instanceId === selectedPieceId) ?? null
   const draggingPiece = dragVisual ? pieces.find((piece) => piece.instanceId === dragVisual.pieceId) ?? null : null
   const draggingPieceId = dragVisual?.pieceId ?? null
-  const { stage, label, fraction, round } = getDifficulty(moves, lineScore)
-  const progress = Math.round((stage + fraction) * 25)
+  const { stage, stageCount, label, fraction, round } = getDifficulty(moves, lineScore)
+  const progress = Math.round(100 * (stage + fraction) / stageCount)
   const untilBomb = BOMB_INTERVAL - moves % BOMB_INTERVAL
 
   return (
@@ -787,7 +787,7 @@ function PlayingScreen({
               <strong>第 {round} 回合</strong>
             </div>
             <div className="board-tags">
-              <span className="stage-pill">{label} · {stage + 1}/4</span>
+              <span className="stage-pill">{label} · {stage + 1}/{stageCount}</span>
               <span className={`bomb-pill ${starReady ? 'bomb-pill-ready' : ''}`} title="双消升级下一颗炸弹">
                 <BombIcon kind={starReady ? 'star' : 'normal'} />
                 再放 {untilBomb} 块 · {starReady ? '星形' : '炸弹'}

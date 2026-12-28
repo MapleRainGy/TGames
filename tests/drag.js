@@ -63,6 +63,8 @@ async function run() {
   Math.random = () => .25 // 3 + 3 + 2
   find('.hero-start').click()
   await frame()
+  check(find('.stage-pill').textContent === '热身 · 1/6', '难度阶段总数或初始阶段错误')
+  check(find('.stage-track').getAttribute('aria-valuenow') === '0', '初始难度进度错误')
   check(document.querySelectorAll('.piece-card .bomb-normal').length === 1, '首组炸弹数量有误')
   find('[aria-label="关闭音效"]').click()
   await frame()

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   PALETTE, PIECES, canAnyPieceBePlaced, canPlacePiece, createEmptyBoard, createGame,
-  findSolution, generatePieces, getDifficulty, playMove, resolvePlacement,
+  findSolution, generatePieces, getDifficulty, legalPlacements, playMove, resolvePlacement,
 } from '../src/game/game.ts'
 
 function seeded(seed) {
@@ -77,7 +77,7 @@ test('1200 轮半满、碎片化、拥挤、带弹残局，逐手重放完整解
     const r = i % 7, c = i % 6
     for (const line of [r, r + 1]) board[line].fill(null, c, c + 3)
     const original = structuredClone(board)
-    const hand = generatePieces(board, i * 25, (i % 80) * 3, i % 2 === 0, rng)
+    const hand = generatePieces(board, i * 25, (i % 240) * 3, i % 2 === 0, rng)
     assert.ok(canAnyPieceBePlaced(board, hand))
     assert.ok(hand.filter(p => p.id === 'single').length <= 1)
     assert.equal(new Set(hand.map(p => p.color)).size, 3)
@@ -94,7 +94,7 @@ test('6000 轮不预留矩形空区的随机残局，含只有消线后才有相
     // Leave one hole per row and column to model a board after line resolution.
     const board = createEmptyBoard().map((row, r) => row.map((_, c) =>
       r === c || rng() > density ? null : tile()))
-    const hand = generatePieces(board, 4500, 3 * (i % 90), i % 2 === 0, rng)
+    const hand = generatePieces(board, 4500, 3 * (i % 250), i % 2 === 0, rng)
     assert.ok(canAnyPieceBePlaced(board, hand))
     if (!canAnyPieceBePlaced(board, [piece('line-2')])) {
       forced++
@@ -152,13 +152,89 @@ test('同轮六色无放回抽取，单格、二连、三连都能独立呈现�
   for (const set of Object.values(samples)) assert.deepEqual(set, new Set(colors))
 })
 
-test('前五轮保护、平滑难度、开放棋盘逐步增加大块，碎片化时减少大块并倾向补线', () => {
-  for (let moves = 0; moves < 15; moves++) assert.equal(getDifficulty(moves, 999999).stage, 0)
-  assert.deepEqual([0, 15, 42, 90].map(m => getDifficulty(m, 0).stage), [0, 1, 2, 3])
+test('六阶段按回合切换，消线分只加快阶段内进度，百轮后难度继续增加', () => {
+  const ends = [5, 15, 30, 60, 100, Infinity]
+  const labels = ['热身', '成长', '策略', '高压', '极限', '挑战']
+  for (const score of [0, 1500, 999999]) {
+    let previous = -1
+    for (let moves = 0; moves < 3000; moves++) {
+      const d = getDifficulty(moves, score)
+      const stage = ends.findIndex(n => moves < n * 3)
+      assert.equal(d.round, Math.floor(moves / 3) + 1)
+      assert.equal(d.stage, stage)
+      assert.equal(d.stageCount, labels.length)
+      assert.equal(d.label, labels[stage])
+      assert.ok(d.fraction >= 0 && d.fraction < 1)
+      assert.ok(d.stage + d.fraction > previous)
+      previous = d.stage + d.fraction
+      if (stage === 0) assert.equal(d.fraction, getDifficulty(moves, 0).fraction)
+    }
+  }
   assert.ok(getDifficulty(30, 1800).fraction > getDifficulty(30, 0).fraction)
   for (const n of [500, 1500]) {
     assert.ok(getDifficulty(29, n).fraction - getDifficulty(29, n - 1).fraction < .001)
   }
+})
+
+test('相同残局下后期可走完三块的首步更少，先消线才能放下的组合仍能完成', () => {
+  const board = [
+    '..###.##', '##.#.##.', '##..####', '.##.###.',
+    '##.##...', '...####.', '.##.##.#', '....###.',
+  ].map(row => Array.from(row, ch => ch === '#' ? tile() : null))
+
+  function sample(round) {
+    // Compare non-bomb rounds with the same score and random stream. Count
+    // every viable opening independently, without the dealer's sample limit.
+    const random = seeded(829)
+    let starts = 0, narrow = 0, locked = 0
+    for (let i = 0; i < 150; i++) {
+      const hand = generatePieces(board, 20000, (round - 1) * 3, false, random)
+      let valid = 0
+      for (const p of new Map(hand.map(p => [p.id, p])).values()) {
+        const rest = hand.filter(other => other !== p)
+        if (!canAnyPieceBePlaced(board, [p])) locked++
+        for (const pos of legalPlacements(board, p)) {
+          const next = resolvePlacement(board, { ...p, rotation: pos.rotation }, pos).clearedBoard
+          if (findSolution(next, rest)) valid++
+        }
+      }
+      assert.ok(valid > 0)
+      starts += valid
+      if (valid <= 2) narrow++
+    }
+    return { starts, narrow, locked }
+  }
+  const [warm, growth, strategy, high, extreme, challenge] = [2, 11, 23, 44, 80, 200].map(sample)
+  assert.equal(warm.locked + growth.locked, 0)
+  assert.ok(strategy.starts < growth.starts && high.starts < strategy.starts)
+  assert.ok(extreme.starts < high.starts && challenge.starts < extreme.starts)
+  assert.ok(challenge.starts < warm.starts / 3)
+  assert.ok(challenge.narrow > 0 && challenge.narrow < 75 && challenge.locked > 0)
+})
+
+test('连续规划跨过全部六个阶段，三块可重放，后期炸弹及星形升级保持原节奏', () => {
+  const rng = seeded(1642)
+  let game = createGame(rng)
+  let upgraded = false
+  for (let round = 1; round <= 240; round++) {
+    const bombs = game.pieces.flatMap(p => p.cells.map(c => c.bomb).filter(Boolean))
+    const due = round % 3 === 1
+    assert.deepEqual(bombs, due ? [upgraded ? 'star' : 'normal'] : [])
+    if (due) upgraded = false
+    const steps = findSolution(game.board, game.pieces)
+    assert.equal(steps?.length, 3)
+    for (const step of steps) {
+      const p = game.pieces.find(p => p.instanceId === step.pieceId)
+      p.rotation = step.rotation
+      const { next } = playMove(game, p.instanceId, step, rng)
+      assert.equal(next.over, false)
+      if (next.lines - game.lines >= 2) upgraded = true
+      game = next
+    }
+  }
+})
+
+test('开放棋盘逐步增加大块，碎片化时减少大块并保留补线倾向', () => {
   function sample(board, moves) {
     const rng = seeded(95)
     const counts = { large: 0, small: 0, single: 0, two: 0 }
