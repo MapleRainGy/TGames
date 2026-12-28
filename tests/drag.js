@@ -54,6 +54,14 @@ function pointer(type, el, button, buttons, where = el, pointerType = 'mouse') {
   }))
 }
 const menu = el => el.dispatchEvent(new MouseEvent('contextmenu', {button: 2, bubbles: true, cancelable: true}))
+const pressKey = key => window.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true }))
+function tapCell(i, type = 'mouse') {
+  const target = cell(i)
+  // Synthetic pointer events don't run the browser's default button focus action.
+  if (pointer('pointerdown', target, 0, 1, target, type)) target.focus({ preventScroll: true })
+  pointer('pointerup', target, 0, 0, target, type)
+  target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+}
 const isVertical = el => el.offsetHeight > el.offsetWidth
 function right(el) {
   pointer('pointerdown', el, 2, 2)
@@ -205,7 +213,7 @@ async function run() {
   find('.rotate-button').click()
   await frame()
   check(isVertical(shape()), '旋转按钮未生效')
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r' }))
+  pressKey('r')
   await frame()
   check(!isVertical(shape()), 'R 键未生效')
   report('通过 · 右键选择、棋盘旋转、旋转按钮和 R 键')
@@ -284,7 +292,7 @@ async function run() {
 
   await drag(9)
   move(19)
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  pressKey('Escape')
   drop(9)
   await frame()
   check(!find('.drag-ghost') && !find('.board-cell-preview-valid'), '取消后仍有预览')
@@ -473,6 +481,32 @@ async function run() {
   check(find('.fx-debris') === surface && document.querySelectorAll('.fx-debris').length === 1,
     '连续消除或重开时没有复用画布')
   report('通过 · 连续 12 次拖放、原位四连清、冲击不叠加与计分')
+
+  find('[aria-label="重新开始"]').click()
+  await frame()
+  for (const i of [7, 23, 47]) {
+    card().click()
+    pressKey('r')
+    tapCell(i, i === 23 ? 'touch' : 'mouse')
+    await frame()
+    check(!document.activeElement.matches('.board-cell'), '点击后棋盘格保留焦点 ' + i)
+  }
+  check(find('.fx-beam-column'), '点击最右列未触发消除')
+  await until(() => !find('.fx-board') && score() === 1580, '最右列消除未完成')
+  expectCells('filled', [])
+  card().click()
+  pressKey('r')
+  pressKey('Escape')
+  await frame()
+  check(!find('.board-cell:focus, .drop-outline, .tile-lit'), '消除后快捷键重新点亮了旧格')
+  cell(47).focus({ preventScroll: true })
+  check(document.activeElement === cell(47), '键盘无法聚焦棋盘格')
+  await drag(at(24, .5))
+  pressKey('r')
+  pressKey('Escape')
+  await frame()
+  check(!find('.board-cell:focus, .drop-outline, .drag-ghost'), '键盘切换到拖拽后残留蓝框')
+  report('通过 · 点按消列、快捷键不唤回旧焦点、键盘切换到拖拽')
   const { checkBoardMotion } = await import('./motion.jsx')
   await checkBoardMotion(check, report)
   report('全部通过')

@@ -917,19 +917,27 @@ function App() {
     const handlePointerDown = (event: PointerEvent) => {
       suppressClickRef.current = false
       suppressContextMenuRef.current = false
+      const target = event.target instanceof Element ? event.target : null
+      const grid = target?.closest('.board-grid')
+      const card = target?.closest<HTMLElement>('[data-piece-id]')
+      // R and Escape reveal :focus-visible on the last focused button. Keep
+      // cell focus for keyboard navigation only, even when a drag captures input.
+      if (grid || card) {
+        const focused = document.activeElement
+        if (focused instanceof HTMLElement && focused.matches('.board-cell')) focused.blur()
+        if (grid) event.preventDefault()
+      }
       if (event.button !== 2 || event.pointerType !== 'mouse' || gameRef.current.over) return
       const drag = dragRef.current
       if (drag) {
         if (drag.pointerId !== event.pointerId || drag.rightHeld) return
         drag.rightHeld = true
       } else {
-        if (!(event.target instanceof Element)) return
-        const card = event.target.closest<HTMLElement>('[data-piece-id]')
         if (card) {
           const piece = gameRef.current.pieces.find((candidate) => candidate.instanceId === card.dataset.pieceId)
           if (!piece) return
           selectPiece(piece)
-        } else if (!event.target.closest('.board-grid') || !selectedPieceIdRef.current) return
+        } else if (!grid || !selectedPieceIdRef.current) return
       }
       event.preventDefault()
       suppressContextMenuRef.current = true
