@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+  <defs>
+    <g id="block">
+      <path fill="currentColor" d="M3 0h14v2h2v15h-2v2H2v-2H0V2h3z"/>
+      <path fill="#291451" fill-opacity=".25" d="M0 13h2v2h15v-2h2v4h-2v2H2v-2H0z"/>
+      <path fill="white" fill-opacity=".45" d="M3 1h13v3H3zM1 4h2v5H1z"/>
+      <path fill="white" d="M3 1h6v2H3z"/>
+    </g>
+  </defs>
+  <use href="#block" color="#e93b75" x="2" y="6"/>
+  <use href="#block" color="#fccc68" x="27" y="1"/>
+  <use href="#block" color="#44b6c0" x="2" y="27"/>
+  <use href="#block" color="#6f8ef9" x="23" y="27"/>
+</svg>

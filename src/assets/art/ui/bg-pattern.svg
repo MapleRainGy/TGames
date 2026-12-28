@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 288 288" width="288" height="288" fill="white" shape-rendering="crispEdges">
+  <defs>
+    <path id="step" d="M0 0h12v-12h12v-12h12v-12h12v-12h12"/>
+    <path id="brick" d="M0 0h16v16H0z"/>
+  </defs>
+  <g fill="none" stroke="white" stroke-width="3" opacity=".065">
+    <use href="#step" x="76" y="76"/>
+    <use href="#step" x="88" y="88"/>
+    <use href="#step" x="196" y="220"/>
+    <use href="#step" x="208" y="232"/>
+    <path d="M24 160v-54h18v36h18v18zM170 108h54v18h-18v18h-18v-18h-18z"/>
+  </g>
+  <g opacity=".055">
+    <use href="#brick" x="18" y="36"/>
+    <use href="#brick" x="36" y="36"/>
+    <use href="#brick" x="36" y="54"/>
+    <use href="#brick" x="54" y="54"/>
+    <use href="#brick" x="208" y="30"/>
+    <use href="#brick" x="226" y="30"/>
+    <use href="#brick" x="208" y="48"/>
+    <use href="#brick" x="226" y="48"/>
+    <use href="#brick" x="94" y="198"/>
+    <use href="#brick" x="112" y="198"/>
+    <use href="#brick" x="130" y="198"/>
+    <use href="#brick" x="130" y="180"/>
+    <path d="M54 240h6v12h12v6H60v12h-6v-12H42v-6h12zM256 147h6v6h6v6h-6v6h-6v-6h-6v-6h6z"/>
+  </g>
+  <path opacity=".085" d="M110 126h6v6h-6zM122 138h6v6h-6zM134 150h6v6h-6zM162 258h10v10h-10zM28 198h8v8h-8zM264 84h8v8h-8z"/>
+</svg>

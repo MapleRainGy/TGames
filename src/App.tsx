@@ -1,12 +1,11 @@
 import { createRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, RefObject } from 'react'
-import { createPortal, flushSync } from 'react-dom'
+import { flushSync } from 'react-dom'
 import { clickPosition, dragLayout, measureBoard, projectDrag, type BoardMetrics, type DragLayout } from './drag'
 import {
   BOARD_SIZE,
   BOMB_INTERVAL,
   PIECES,
-  PALETTE,
   PIECES_PER_ROUND,
   CLEAR_BONUS,
   POINTS_PER_CELL,
@@ -24,8 +23,19 @@ import {
   playMove,
   resolvePlacement,
 } from './game/game'
-import { BoardEffects, BombIcon, bombName, useClearEffects } from './BoardEffects'
-import { lineLabel } from './game/feedback'
+import { BoardEffects, useBoardEffects, useBoardMotion, type Placement } from './BoardEffects'
+import { BombIcon, bombName, tileStyle } from './art'
+import logo from './assets/art/ui/logo-mark.svg'
+import rotate from './assets/art/ui/icon-rotate.svg'
+import restart from './assets/art/ui/icon-restart.svg'
+import soundOn from './assets/art/ui/icon-sound-on.svg'
+import soundOff from './assets/art/ui/icon-sound-off.svg'
+import trophy from './assets/art/ui/icon-trophy.svg'
+import check from './assets/art/ui/icon-check.svg'
+import avatar from './assets/art/stickers/avatar-hud.png'
+import controller from './assets/art/stickers/badge-1.png'
+import crown from './assets/art/stickers/badge-2.png'
+import { cheer, HIGH_COMBO, lineLabel } from './game/feedback'
 import { GameSound } from './game/sound'
 import { loadGameData, saveGameData, type LocalGameData } from './storage/localSave'
 
@@ -62,10 +72,6 @@ type DragState = {
 }
 
 const DRAG_THRESHOLD = 3
-const tileStyle = (color: string) => ({
-  '--tile-color': color,
-  '--tile-highlight': PALETTE[color],
-} as CSSProperties)
 
 const demoShape = PIECES.find(piece => piece.id === 't-4')!
 const DEMO_PIECE: Piece = {
@@ -110,8 +116,8 @@ function returnToSlot(drag: DragState, x: number, y: number) {
   const scaleX = drag.layout.width / box.width
   const scaleY = drag.layout.height / box.height
   shape.animate([
-    { transform: `translate3d(${x - box.left}px, ${y - box.top}px, 0) scale(${scaleX}, ${scaleY})`, opacity: .94 },
-    { transform: 'translate3d(0,0,0) scale(1)', opacity: 1 },
+    { transform: `translate3d(${x - box.left}px, ${y - box.top}px, 0) scale(${scaleX}, ${scaleY})` },
+    { transform: 'translate3d(0,0,0) scale(1)' },
   ], { duration: 205, easing: 'cubic-bezier(.2,.76,.32,1)' })
 }
 
@@ -123,54 +129,15 @@ function ArrowUpRightIcon() {
   )
 }
 
-function RotateIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M20 11a8 8 0 1 0 .2 4" />
-      <path d="M20 4v7h-7" />
-    </svg>
-  )
-}
+const GAME_NAME = 'Crush Block'
 
-function RestartIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6" />
-      <path d="M4 4v4.6h4.6" />
-    </svg>
-  )
-}
-
-function SoundOnIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M5 10v4h3l4 3V7L8 10H5Z" />
-      <path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7.5 7.5 0 0 1 0 10" />
-    </svg>
-  )
-}
-
-function SoundOffIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M5 10v4h3l4 3V7L8 10H5Z" />
-      <path d="m16 10 4 4m0-4-4 4" />
-    </svg>
-  )
-}
-
-function Brand({ detail = '无尽模式 · 困难' }: { detail?: string }) {
+function Brand({ detail }: { detail?: string }) {
   return (
     <div className="brand">
-      <span className="brand-mark" aria-hidden="true">
-        <i />
-        <i />
-        <i />
-        <i />
-      </span>
+      <img className="brand-mark" src={logo} alt="" draggable={false} />
       <span className="brand-copy">
-        <strong>拉海洛方块</strong>
-        <small>{detail}</small>
+        <strong lang="en">{GAME_NAME}</strong>
+        {detail && <small>{detail}</small>}
       </span>
     </div>
   )
@@ -208,18 +175,21 @@ function PieceShape({ piece, className = '' }: { piece: Piece; className?: strin
   )
 }
 
-const GameBoard = memo(function GameBoard({
+export const GameBoard = memo(function GameBoard({
   board,
   boardRef,
+  placement,
   effects,
   onCellClick,
 }: {
   board: Board
   boardRef: RefObject<BoardHandle | null>
+  placement: Placement | null
   effects: ClearEffect[]
   onCellClick: (position: Position) => void
 }) {
   const gridRef = useRef<HTMLDivElement>(null)
+  const paintRef = useBoardMotion(placement)
   const [target, setPreview] = useState<Preview | null>(null)
   useImperativeHandle(boardRef, () => ({
     measure: () => measureBoard(gridRef.current),
@@ -236,6 +206,7 @@ const GameBoard = memo(function GameBoard({
 
   return (
     <div className="board-frame">
+      <div className="board-rim" aria-hidden="true" />
       <div
         ref={gridRef}
         className="board-grid"
@@ -256,7 +227,6 @@ const GameBoard = memo(function GameBoard({
                 isPreview ? 'board-cell-preview-valid' : '',
                 willClear ? 'board-cell-line-preview' : '',
                 inBlast ? 'board-cell-blast-preview' : '',
-                inBlast && cell?.bomb ? 'board-cell-armed' : '',
               ].filter(Boolean).join(' ')}
               key={key}
               type="button"
@@ -264,15 +234,31 @@ const GameBoard = memo(function GameBoard({
               data-cell-index={rowIndex * BOARD_SIZE + columnIndex}
               aria-label={`${rowIndex + 1}行${columnIndex + 1}列，${cell?.bomb ? bombName(cell.bomb) : cell ? '已有方块' : '空位'}`}
               onClick={() => onCellClick({ row: rowIndex, column: columnIndex })}
-              style={cell ? tileStyle(cell.color) : undefined}
             >
-              {cell && <span className="tile-face">{cell.bomb && <BombIcon kind={cell.bomb} />}</span>}
+              {isPreview && <span className="drop-outline" aria-hidden="true" />}
             </button>
           )
         }))}
-        {effects.map(effect => (
-          <BoardEffects key={effect.id} board={board} effect={effect} />
-        ))}
+        <div ref={paintRef} className="board-paint" aria-hidden="true">
+          {board.flatMap((row, r) => row.map((cell, c) => {
+            if (!cell) return null
+            const index = r * BOARD_SIZE + c
+            const lit = preview?.rows.includes(r) || preview?.columns.includes(c)
+            const armed = cell.bomb && preview?.blastArea.has(index)
+            return (
+              <span
+                key={index}
+                className={`tile-face${lit ? ' tile-lit' : ''}${armed ? ' board-cell-armed' : ''}`}
+                data-tile-index={index}
+                data-tile-piece={cell.pieceId}
+                style={{ ...tileStyle(cell.color), gridRow: r + 1, gridColumn: c + 1 }}
+              >
+                {cell.bomb && <BombIcon kind={cell.bomb} />}
+              </span>
+            )
+          }))}
+          <BoardEffects board={board} effects={effects} />
+        </div>
       </div>
       {preview && preview.lineCells.length > 0 && (
         <div className={`outcome-preview ${bombCount ? 'outcome-explosive' : ''}`}>
@@ -353,14 +339,14 @@ function StartScreen({ highScore, onStart }: { highScore: number; onStart: () =>
       <div className="aurora aurora-b" aria-hidden="true" />
 
       <header className="landing-nav">
-        <Brand detail="LAHAI BLOCKS" />
+        <Brand />
         <span className="nav-chip">无尽挑战 / 困难</span>
       </header>
 
       <section className="landing-main">
         <div className="hero-copy">
           <div className="hero-kicker"><span className="kicker-spark" /> 无尽模式 · 困难</div>
-          <h1>拉海洛<span>方块</span></h1>
+          <h1 lang="en">Crush <span>Block</span></h1>
           <p className="hero-lede">旋转方块，埋下炸弹，找准时机一次引爆。</p>
 
           <div className="feature-row" aria-label="游戏特性">
@@ -405,12 +391,12 @@ function StartScreen({ highScore, onStart }: { highScore: number; onStart: () =>
           <div className="demo-floating-piece">
             <PieceShape piece={DEMO_PIECE} />
           </div>
-          <div className="demo-status"><span /> 双消升级炸弹</div>
+          <div className="demo-status"><BombIcon kind="star" /> 双消升级炸弹</div>
         </div>
       </section>
 
       <footer className="landing-footer">
-        <span>LAHAI BLOCKS</span>
+        <span lang="en">{GAME_NAME}</span>
         <span>拖动 · 旋转 · 消除</span>
       </footer>
     </main>
@@ -442,7 +428,7 @@ function GameOverScreen({
 
       <section className="result-card">
         <div className={`result-emblem ${isNewRecord ? 'result-emblem-record' : ''}`} aria-hidden="true">
-          <span />
+          <img src={trophy} alt="" />
         </div>
         <div className="hero-kicker"><span className="kicker-spark" /> {isNewRecord ? '新的纪录' : '本局结束'}</div>
         <h1>{isNewRecord ? '刷新最高分' : '无处可放了'}</h1>
@@ -464,7 +450,7 @@ function GameOverScreen({
         <div className="result-actions">
           <button className="primary-button" type="button" onClick={onRestart}>
             <span>再来一局</span>
-            <span className="button-icon"><RestartIcon /></span>
+            <span className="button-icon"><img src={restart} alt="" /></span>
           </button>
           <button className="secondary-button" type="button" onClick={onHome}>返回首页</button>
         </div>
@@ -473,7 +459,9 @@ function GameOverScreen({
   )
 }
 
-function ScoreHud({ game, target, best }: { game: Game; target: number; best: number }) {
+export function ScoreHud({ game, target, best, effect }: {
+  game: Game; target: number; best: number; effect?: ClearEffect
+}) {
   const [shown, setShown] = useState(target)
   const current = useRef(target)
   useEffect(() => {
@@ -498,30 +486,41 @@ function ScoreHud({ game, target, best }: { game: Game; target: number; best: nu
   }, [target])
   const record = game.score > best
   const { combo, comboMisses } = game
+  const remaining = combo ? COMBO_WINDOW - comboMisses : 0
+  const energy = Math.min(combo / HIGH_COMBO, 1) * remaining / COMBO_WINDOW
+  const { stage, stageCount, fraction } = getDifficulty(game.moves, game.lineScore)
+  const reached = stage === stageCount - 1
+  const progress = reached ? 100 : Math.floor(100 * (stage + fraction) / (stageCount - 1))
   return (
     <div className="hud" aria-label="对局信息">
       <div className="hud-item hud-item-primary">
-        <span>分数</span>
-        <strong key={game.moves} className={game.moves ? 'score-gain' : undefined}>{formatScore(shown)}</strong>
-        {game.moves > 0 && <b key={`gain-${game.moves}`} className="place-points">+{game.placementPoints}</b>}
+        <img className="avatar" src={avatar} alt="" />
+        <span className="score-caption">当前分数</span>
+        {effect && <b className="praise" key={`praise-${effect.id}`} role="status">{cheer(effect).praise}</b>}
+        {record && <b className="record-flash" role="status" aria-label="新纪录">New!</b>}
+        <strong className={record ? 'score-record' : undefined} data-long={shown >= 100000 ? true : undefined}>{formatScore(shown)}</strong>
+        {game.moves > 0 &&
+          <b key={`gain-${game.moves}`} className="place-points">+{game.placementPoints}</b>}
+        <div className="combo-window" style={{ '--energy': energy } as CSSProperties}
+          title={combo ? `消线奖励 ×${comboMultiplier(combo).toFixed(1)}，还有 ${remaining} 步可续连击` : '三步内再次消线即可连击'}>
+          <i className="combo-fill" />
+          {effect && <i className="combo-flash" key={effect.id} />}
+        </div>
+        <div className="hud-stats"><span>连击 ×{combo}</span><span>消除 {game.lines} 线</span></div>
       </div>
-      <div className={`hud-item hud-best${record ? ' is-record' : ''}`}>
-        <span>最高分</span>
+      <div className="hud-item hud-best">
+        <img src={trophy} alt="" /><span>最高纪录</span>
         <strong>{formatScore(Math.max(best, shown))}</strong>
-        {record && <b className="record-flash" role="status">新纪录</b>}
       </div>
-      <div className="hud-item hud-combo" title={combo ? `消线奖励 ×${comboMultiplier(combo).toFixed(1)}，再过 ${COMBO_WINDOW - comboMisses} 步断连` : '三步内再次消线即可连击'}>
-        <span>连击</span>
-        <strong>{combo ? `×${combo}` : '—'}</strong>
-        {combo > 0 && (
-          <div className="combo-window" aria-label={`剩 ${COMBO_WINDOW - comboMisses} 步可续连击`}>
-            {Array.from({ length: COMBO_WINDOW }, (_, i) => <i key={i} className={i < COMBO_WINDOW - comboMisses ? 'lit' : ''} />)}
-          </div>
-        )}
-      </div>
-      <div className="hud-item">
-        <span>消除</span>
-        <strong>{game.lines}</strong>
+      <div className="hud-item stage-card" title="进入第六阶段「挑战」即达标">
+        <div className="stage-card-head">
+          <span>挑战进度</span><b>{progress}%</b>
+          <img className={`stage-check${reached ? ' reached' : ''}`} src={check} alt={reached ? '已达标' : '未达标'} />
+        </div>
+        <div className="stage-track" role="progressbar" aria-label="难度进度" aria-valuenow={progress}>
+          <span style={{ width: `${progress}%` }} />
+        </div>
+        <p>消线分 {formatScore(game.lineScore)}</p>
       </div>
     </div>
   )
@@ -530,6 +529,7 @@ function ScoreHud({ game, target, best }: { game: Game; target: number; best: nu
 function PlayingScreen({
   game,
   selectedPieceId,
+  placement,
   effects,
   displayScore,
   highScore,
@@ -546,6 +546,7 @@ function PlayingScreen({
 }: {
   game: Game
   selectedPieceId: string | null
+  placement: Placement | null
   effects: ClearEffect[]
   displayScore: number
   highScore: number
@@ -563,8 +564,7 @@ function PlayingScreen({
   const { board, pieces, lineScore, moves, starReady } = game
   const draggingPiece = dragLayer ? pieces.find((piece) => piece.instanceId === dragLayer.pieceId) ?? null : null
   const draggingPieceId = dragLayer?.pieceId ?? null
-  const { stage, stageCount, label, fraction, round } = getDifficulty(moves, lineScore)
-  const progress = Math.round(100 * (stage + fraction) / stageCount)
+  const { stage, stageCount, label, round } = getDifficulty(moves, lineScore)
   const untilBomb = BOMB_INTERVAL - moves % BOMB_INTERVAL
 
   return (
@@ -574,35 +574,34 @@ function PlayingScreen({
       <div className="aurora aurora-b" aria-hidden="true" />
 
       <header className="game-topbar">
-        <Brand />
-        <ScoreHud game={game} target={displayScore} best={highScore} />
+        <Brand detail="无尽模式 · 困难" />
         <div className="header-actions">
           <button
-            className={`icon-button ${soundEnabled ? 'icon-button-active' : ''}`}
+            className="icon-button"
             type="button"
             aria-label={soundEnabled ? '关闭音效' : '打开音效'}
             title={soundEnabled ? '关闭音效' : '打开音效'}
             onClick={onToggleSound}
           >
-            {soundEnabled ? <SoundOnIcon /> : <SoundOffIcon />}
+            <img src={soundEnabled ? soundOn : soundOff} alt="" />
           </button>
           <button className="icon-button" type="button" aria-label="重新开始" title="重新开始" onClick={onRestart}>
-            <RestartIcon />
+            <img src={restart} alt="" />
           </button>
         </div>
       </header>
 
       <section className="play-stage" inert={game.over}>
         <aside className="control-panel" aria-label="操作面板">
-          <div className="panel-card rotate-card">
-            <span className="panel-label">旋转</span>
+          <ScoreHud game={game} target={displayScore} best={highScore} effect={effects.at(-1)} />
+          <div className="rotate-card">
             <button
               className="rotate-button"
               type="button"
               onClick={onRotate}
               disabled={!selectedPieceId || draggingPieceId !== null}
             >
-              <span className="rotate-icon"><RotateIcon /></span>
+              <span className="rotate-icon"><img src={rotate} alt="" /></span>
               <span className="rotate-copy">
                 <strong>旋转方块</strong>
                 <small>右键 / R 键</small>
@@ -610,28 +609,9 @@ function PlayingScreen({
             </button>
           </div>
 
-          <div className="panel-card guide-card">
-            <span className="panel-label">如何游玩</span>
-            <ul className="guide-list">
-              <li>
-                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14M3 10h14M3 16h14M4 3v14M10 3v14M16 3v14" /></svg>
-                <span>填满整行或整列消除</span>
-              </li>
-              <li><BombIcon kind="normal" /><span>消线引爆周围 3×3 格，可连锁引爆</span></li>
-              <li><BombIcon kind="star" /><span>双消升级下一颗炸弹至 5×5</span></li>
-              <li><span className="guide-plus">+</span><span>每格 {POINTS_PER_CELL} 分，三步内再消可连击。全清再奖 {formatScore(CLEAR_BONUS)} 分</span></li>
-            </ul>
-          </div>
-
-          <div className="panel-card stage-card">
-            <div className="stage-card-head">
-              <span className="panel-label">难度进度</span>
-              <b>{progress}%</b>
-            </div>
-            <div className="stage-track" role="progressbar" aria-label="难度进度" aria-valuenow={progress}>
-              <span style={{ width: `${progress}%` }} />
-            </div>
-            <p>第 {round} 回合 · 消线分 {formatScore(lineScore)}</p>
+          <div className="guide-card">
+            <div><BombIcon kind="normal" />普通炸弹 · 3×3</div>
+            <div><BombIcon kind="star" />星形炸弹 · 5×5</div>
           </div>
         </aside>
 
@@ -653,6 +633,7 @@ function PlayingScreen({
           <GameBoard
             board={board}
             boardRef={boardRef}
+            placement={placement}
             effects={effects}
             onCellClick={onCellClick}
           />
@@ -665,6 +646,8 @@ function PlayingScreen({
         </div>
 
         <aside className="piece-dock" aria-label="待选方块">
+          <img className="badge badge-crown" src={crown} alt="" draggable={false} />
+          <img className="badge badge-pad" src={controller} alt="" draggable={false} />
           <div className="dock-head">
             <div>
               <span className="panel-label">待选方块</span>
@@ -697,14 +680,11 @@ function PlayingScreen({
       </section>
 
       <footer className="game-footer">
-        <span>青色预览消除行列，金色预览爆炸范围</span>
+        <span>填满行列即可消除，三步内再消可连击。全清 +{formatScore(CLEAR_BONUS)}</span>
         <span>最高分仅保存在当前浏览器</span>
       </footer>
 
-      {draggingPiece && dragLayer && createPortal(
-        <DragGhost piece={draggingPiece} layer={dragLayer} />,
-        document.body,
-      )}
+      {draggingPiece && dragLayer && <DragGhost piece={draggingPiece} layer={dragLayer} />}
     </main>
   )
 }
@@ -715,7 +695,7 @@ function App() {
   const [game, setGame] = useState(() => createGame())
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(null)
   const [dragLayer, setDragLayer] = useState<DragLayer | null>(null)
-  const { effects, pendingPoints, resetEffects, showEffect } = useClearEffects()
+  const { placement, effects, pendingPoints, resetEffects, showPlacement } = useBoardEffects()
   const [roundStartHighScore, setRoundStartHighScore] = useState(0)
   const [sound] = useState(() => new GameSound())
 
@@ -798,7 +778,7 @@ function App() {
     commit(next)
     setSelectedPieceId(null)
     selectedPieceIdRef.current = null
-    if (effect) showEffect(effect)
+    showPlacement(piece.instanceId, effect)
     if (next.score > roundStartHighScore || effect || next.over) {
       updateSaveData(current => ({
         ...current,
@@ -808,7 +788,7 @@ function App() {
       }))
     }
     sound.place(effect, previous.score <= roundStartHighScore && next.score > roundStartHighScore)
-  }, [commit, roundStartHighScore, screen, showEffect, sound, updateSaveData])
+  }, [commit, roundStartHighScore, screen, showPlacement, sound, updateSaveData])
 
   useEffect(() => {
     if (screen === 'playing' && game.over && !effects.length) setScreen('game-over')
@@ -1091,6 +1071,7 @@ function App() {
     <PlayingScreen
       game={game}
       selectedPieceId={selectedPieceId}
+      placement={placement}
       effects={effects}
       displayScore={displayScore}
       highScore={roundStartHighScore}

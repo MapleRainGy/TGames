@@ -29,6 +29,10 @@ const until = (ready, message) => new Promise((resolve, reject) => {
 function expectCells(kind, expected) {
   const actual = indices(kind)
   check(String(actual) === String(expected), kind + ' expected ' + expected + ', got ' + actual)
+  if (kind === 'preview-valid') {
+    const rims = [...document.querySelectorAll('.drop-outline')].map(el => +el.parentElement.dataset.cellIndex)
+    check(String(rims) === String(expected), '落点边线与实际目标格不一致')
+  }
 }
 function at(i, columns = 0, rows = 0) {
   const rect = cell(i).getBoundingClientRect()
@@ -70,8 +74,32 @@ async function drag(i, type = 'mouse') {
 
 function expectFloatingAt(pos) {
   const rect = find('.drag-ghost').getBoundingClientRect()
-  check(Math.abs(rect.left + rect.width / 2 - pos.x) < .1 &&
-    Math.abs(rect.top + rect.height / 2 - pos.y) < .1, '拖动层未精确跟随指针')
+  const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+  check(Math.abs(x - pos.x) < .1 && Math.abs(y - pos.y) < .1,
+    '拖动层未精确跟随指针，预期 ' + [pos.x, pos.y] + '，实际 ' + [x, y])
+}
+
+function checkOutline(i) {
+  const target = cell(i)
+  const rim = target.querySelector('.drop-outline')
+  const ghost = find('.drag-ghost')
+  const box = target.getBoundingClientRect(), outline = rim.getBoundingClientRect()
+  check(['x', 'y', 'width', 'height'].every(key => Math.abs(outline[key] - box[key]) < .1),
+    '预选框未贴合目标格 ' + i)
+  const layers = [ghost, find('.fx-board'), rim].filter(Boolean)
+  check(layers.every(el => getComputedStyle(el).pointerEvents === 'none'), '拖动浮层、消除特效或预选框拦截了鼠标')
+  // Hit-test the actual paint order, including the ancestors' stacking contexts.
+  for (const layer of layers) layer.style.pointerEvents = 'auto'
+  try {
+    const stack = document.elementsFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+      .filter(el => layers.includes(el))
+    check(layers.every((el, index) => stack[index] === el), '拖动浮层应在最上方，预选框应在浮层和消除特效下方')
+  } finally {
+    for (const layer of layers) layer.style.removeProperty('pointer-events')
+  }
+  check(getComputedStyle(rim).boxShadow !== 'none', '落点缺少边线')
+  const style = getComputedStyle(ghost)
+  check(style.opacity === '1' && style.filter.includes('drop-shadow('), '拖动方块应保持不透明且带悬空投影')
 }
 
 async function checkMotion() {
@@ -120,10 +148,29 @@ async function checkMotion() {
   expectCells('preview-valid', [26,27,28])
 }
 async function run() {
+  await until(() => find('.hero-start'), '首页没有挂载')
   await frame()
+  const heading = find('.hero-copy h1')
+  const titleStyle = getComputedStyle(heading)
+  check([heading, find('.landing-nav .brand-copy strong'), find('.landing-footer span')]
+    .every(el => el.textContent === 'Crush Block'), '首页游戏名称不一致')
+  check(parseFloat(titleStyle.lineHeight) >= parseFloat(titleStyle.fontSize)
+    && heading.scrollWidth <= heading.clientWidth + 1
+    && getComputedStyle(heading.querySelector('span')).color !== 'rgba(0, 0, 0, 0)', '首页标题可能被裁切或不可见')
+  check(document.documentElement.scrollHeight <= innerHeight + 1 &&
+    document.documentElement.scrollWidth <= innerWidth, '首页超出视口')
+  const hasTile = el => {
+    const style = getComputedStyle(el)
+    return style.backgroundImage.includes('tile-') && Math.abs(parseFloat(style.backgroundSize) - 12800 / 122) < .01
+  }
+  const demo = [...document.querySelectorAll('.demo-cell .tile-face')]
+  check(demo.every(hasTile) && new Set(demo.map(el => getComputedStyle(el).backgroundImage)).size === 6, '演示棋盘缺少六色砖面')
+  check(find('.demo-floating-piece .bomb-star')?.src.includes('bomb-star'), '首页炸弹未使用贴图')
   Math.random = () => .25 // 3 + 3 + 2
   find('.hero-start').click()
   await frame()
+  check(find('.game-topbar .brand-copy strong').textContent === 'Crush Block', '游戏内名称不一致')
+  report('通过 · 首页和游戏内名称、标题显示')
   check(find('.stage-pill').textContent === '热身 · 1/6', '难度阶段总数或初始阶段错误')
   check(find('.stage-track').getAttribute('aria-valuenow') === '0', '初始难度进度错误')
   check(document.querySelectorAll('.piece-card .bomb-normal').length === 1, '首组炸弹数量有误')
@@ -136,7 +183,16 @@ async function run() {
   check(getComputedStyle(find('.board-grid')).gap === '2px' && getComputedStyle(find('.piece-shape')).gap === '2px', '格距不一致')
   check(find('.piece-dock').getBoundingClientRect().bottom <= innerHeight + 1, '待选区超出首屏')
   check(document.documentElement.scrollWidth <= innerWidth, '页面横向溢出')
-  check([...document.querySelectorAll('.piece-shape .tile-face')].every(el => getComputedStyle(el).backgroundImage.includes('gradient')), '色块明暗缺失')
+  check([...document.querySelectorAll('.piece-shape .tile-face')].every(hasTile), '待选区砖面图片或透明边裁切错误')
+  check(document.documentElement.scrollHeight <= innerHeight + 1, '页面纵向溢出')
+  check(!document.querySelector('.stage-check.reached'), '初始阶段不应达标')
+  check([...document.querySelectorAll('.badge')].every(el => {
+    const r = el.getBoundingClientRect()
+    return innerWidth <= 900 ? !r.width : r.right <= innerWidth
+  }), '窄屏贴纸未隐藏或宽屏贴纸越界')
+  const bomb = find('.piece-card .bomb-normal')
+  check(bomb.src.includes('bomb-normal') && bomb.offsetWidth === bomb.parentElement.offsetWidth, '待选区炸弹被二次缩小')
+  await Promise.all([...document.images].map(img => img.decode()))
   report('通过 · 布局、同轮配色、格距、旧存档和静音设置')
   check(menu(find('.game-topbar')), '不应拦截标题栏右键菜单')
   right(card())
@@ -156,6 +212,8 @@ async function run() {
 
   await drag(27)
   expectCells('preview-valid', [26,27,28])
+  checkOutline(27)
+  check(hasTile(find('.drag-ghost .tile-face')), '拖动浮层没有裁掉透明边')
   check(getComputedStyle(shape()).visibility === 'hidden', '拖起后原槽仍显示方块')
   check(find('.drag-ghost').textContent === '' && !find('.drag-ghost-label'), '浮层带有多余文字')
   check(getComputedStyle(cell(27)).getPropertyValue('--preview-color') === colors[0], '预览轮廓颜色错误')
@@ -165,6 +223,7 @@ async function run() {
   pointer('pointermove', card(), -1, 3, cell(27))
   await frame()
   expectCells('preview-valid', [19,27,35])
+  checkOutline(19)
   const tiles = [...document.querySelectorAll('.drag-ghost .piece-shape-cell-filled')]
   check(tiles.length === 3 && tiles.every((tile, i) => {
     const a = tile.getBoundingClientRect(), b = cell(19 + i*8).getBoundingClientRect()
@@ -185,7 +244,12 @@ async function run() {
   expectCells('filled', [47,55,63])
   check(JSON.parse(saved).highScore === 30 && find('.record-flash'), '不消线时未刷新纪录')
   const firstRecord = find('.record-flash')
-  check(cell(47).style.getPropertyValue('--tile-color') === colors[0], '旋转或落地后变色')
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    check(getComputedStyle(firstRecord).animationName === 'celebrate' &&
+      getComputedStyle(find('.hud-item-primary strong')).animationName === 'record-pop', '破纪录缺少角标和数字联动')
+  }
+  check(find('[data-tile-index="47"]').style.getPropertyValue('--tile-color') === colors[0], '旋转或落地后变色')
+  check(hasTile(find('[data-tile-index="47"]')) && firstRecord.textContent === 'New!', '落地贴图或破纪录角标错误')
   check(find('.place-points').textContent === '+30', '未显示落子得分')
   report('通过 · 连续旋转、右下落位、尺寸、即时得分和破纪录')
 
@@ -236,6 +300,7 @@ async function run() {
   report('通过 · 帧内取消、合法位置快速越界松手不误放')
   await drag(at(9,.5), 'touch')
   expectCells('preview-valid', [9,10])
+  checkOutline(9)
   check(Math.abs(find('.drag-ghost').getBoundingClientRect().top - cell(9).getBoundingClientRect().top) < 1, '触屏预览偏移不一致')
   drop(at(9,.5), 'touch')
   await frame()
@@ -258,6 +323,9 @@ async function run() {
   expectCells('preview-valid', [4,5,6,7])
   expectCells('line-preview', [0,1,2,3,4,5,6,7])
   expectCells('blast-preview', [0,1,8,9])
+  checkOutline(5)
+  const lit = [...document.querySelectorAll('.tile-lit')]
+  check(lit.length === 4 && lit.every(el => hasTile(el) && getComputedStyle(el).filter.includes('brightness(1.42)')), '预消除没有原色提亮')
   move(at(6,.13))
   await frame()
   expectCells('preview-valid', [])
@@ -279,14 +347,29 @@ async function run() {
   drop(at(5,.5))
   await blast
   expectCells('line-preview', [])
-  check(find('.fx-points').textContent.includes('完美全清') && find('.fx-clear-bonus').textContent.includes('1200'), '缺少全清提示')
+  check(find('.fx-banner').textContent.includes('完美全清 +1200') && find('.fx-banner img').src.includes('mascot-cheer'), '缺少全清横幅')
+  check(find('.hud .praise')?.textContent === 'Great!' && find('.combo-flash'), '缺少左侧能量槽与好评')
+  check(!find('.tile-lit'), '落地后残留预亮')
   check(JSON.parse(saved).highScore === 1580 && score() < 1580, '动画播放时未及时存档或未滚动得分')
   expectCells('filled', [])
-  check(find('.fx-beam') && find('.fx-blast-points').textContent.includes('+100'), '缺少扫光或爆炸加分')
+  check(find('.fx-beam') && find('.fx-points').textContent === '+300', '消线与爆炸分数没有正确合计')
+  check(find('.fx-charge img')?.src.includes('bomb-normal'), '未加载引爆图标')
+  const praise = find('.praise').getBoundingClientRect()
+  const value = find('.hud-item-primary strong').getBoundingClientRect()
+  check(praise.bottom <= value.top + 1 || praise.top >= value.bottom - 1, '好评遮住当前分数')
   const anchor = find('.fx-charge').getBoundingClientRect(), origin = cell(0).getBoundingClientRect()
-  check(['width','height','left','top'].every(k => Math.abs(anchor[k] - origin[k]) < 1), '爆炸中心偏离格子')
-  pointer('pointerdown', card(), 0, 1)
-  move(at(0,.5))
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    check(!anchor.width && !anchor.height, '减少动态效果时仍在显示爆炸')
+  } else {
+    const paint = find('.board-paint').getBoundingClientRect(), grid = find('.board-grid').getBoundingClientRect()
+    check(Math.abs(anchor.width - origin.width) < 1 && Math.abs(anchor.height - origin.height) < 1 &&
+      Math.abs((anchor.x - paint.x) - (origin.x - grid.x)) < 1 &&
+      Math.abs((anchor.y - paint.y) - (origin.y - grid.y)) < 1, '爆炸中心偏离格子')
+  }
+  await drag(at(0,.5))
+  expectCells('preview-valid', [0,1])
+  check(find('.fx-board'), '未在消除特效期间检查拖动图层')
+  checkOutline(0)
   chord(at(0,0,.5))
   drop(at(0,0,.5))
   await until(() => indices('filled').length > 0, '动画中无法落子')
@@ -295,7 +378,8 @@ async function run() {
   await until(() => !find('.fx-board'), '特效未清理')
   expectCells('filled', [0,8])
   await until(() => score() === 1600, '引爆和落子分数未滚动完成')
-  check(JSON.parse(saved).highScore === 1600, '引爆最高分错误')
+  check(JSON.parse(saved).highScore === 1600 && find('.hud-best strong').textContent === find('.hud-item-primary strong').textContent, '引爆最高分错误')
+  check(!find('.fx-banner, .praise, .combo-flash'), '横幅或好评未清理')
   report('通过 · 行列与爆炸预览、动画中旋转并复用已清格、最高分')
 
   Math.random = () => .68 // fill two rows and columns around a 2x2 opening
@@ -307,13 +391,24 @@ async function run() {
     drop(at(i,.5,.5))
     await frame()
   }
+  const surface = find('.fx-debris')
+  const surfaceSize = surface.width
   await drag(at(6,.5,.5))
   expectCells('line-preview', [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,22,23,30,31,38,39,46,47,54,55,62,63])
   const flash = until(() => find('.fx-tier-4'), '没有四线演出')
   drop(at(6,.5,.5))
   await flash
   expectCells('filled', [])
+  check(find('.fx-title')?.textContent === '四线齐消' && find('.fx-halo'), '四消缺少分级喝彩或内缘光晕')
   check(JSON.parse(saved).highScore === 3130, '交叉消除计分错误')
+  check(document.querySelectorAll('.fx-beam-column').length === 2 && document.querySelectorAll('.fx-shard').length === 28, '交叉扫光方向或交叉格去重错误')
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    check(surfaceSize > 0 && surface.width === surfaceSize && surface === find('.fx-debris'), '首次四消重新分配画布')
+    check(getComputedStyle(surface).pointerEvents === 'none', '粒子画布拦截拖动')
+    const rim = getComputedStyle(find('.fx-stage'))
+    check(rim.overflow !== 'clip' || parseFloat(rim.overflowClipMargin) >= parseFloat(getComputedStyle(find('.fx-beam'), '::before').width),
+      '消除光脉冲被棋盘裁切')
+  }
   check(find('.fx-tier-4') && find('.bomb-pill-ready'), '四线消除反馈或升级提示缺失')
   Math.random = () => .98 // next batch contains an asymmetric L
   for (const i of [0,2]) {
@@ -324,6 +419,7 @@ async function run() {
   await drag(at(35,.25,.25))
   check(find('.piece-card .bomb-star'), '第九块后未得到星形炸弹')
   expectCells('preview-valid', [27,35,43,44])
+  checkOutline(35)
   chord(at(35,.25,.25))
   await frame()
   expectCells('preview-valid', [34,35,36,42])
@@ -354,6 +450,31 @@ async function run() {
   await frame()
   expectCells('filled', [56,57])
   report('通过 · 手指不越过屏幕底边即可放入最后一行')
+  find('[aria-label="重新开始"]').click()
+  await frame()
+  for (let combo = 1; combo <= 4; combo++) {
+    for (const x of [0, 2, 5]) {
+      await drag(at(24 + x, .5))
+      if (combo > 1 && x === 0) {
+        check(find('.fx-board'), '上一次全清尚未结束时应能开始拖拽')
+        checkOutline(24)
+      }
+      drop(at(24 + x, .5))
+      await frame()
+    }
+    expectCells('filled', [])
+    const latest = find('.fx-board:last-child')
+    check(latest && (combo === 1 || latest.querySelector('.fx-combo')?.textContent === 'COMBO ×' + combo),
+      '快速连续消除丢失连击 ' + combo)
+    check(find('.board-rim').getAnimations().length <= 1, '连续消除重复震动')
+  }
+  check(JSON.parse(saved).highScore === 6360, '快速拖拽后连击或全清分数有误')
+  await until(() => !find('.fx-board') && score() === 6360, '连续消除未完成结算')
+  check(find('.fx-debris') === surface && document.querySelectorAll('.fx-debris').length === 1,
+    '连续消除或重开时没有复用画布')
+  report('通过 · 连续 12 次拖放、原位四连清、冲击不叠加与计分')
+  const { checkBoardMotion } = await import('./motion.jsx')
+  await checkBoardMotion(check, report)
   report('全部通过')
 }
 const originalRandom = Math.random
